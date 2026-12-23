@@ -135,6 +135,12 @@ The ESP32 sends read-only UDP JSON to the configured supervisor on port **5005**
 
 The supplied board provides **Wi-Fi, not wired Ethernet**. If a course requirement explicitly demands an Ethernet cable, add a compatible Ethernet module or use an Ethernet-capable ESP32 board. UDP does not guarantee delivery; the receiver should mark data stale if updates stop. The firmware does not accept remote setpoint commands.
 
+## Automatic checks
+
+After every push, GitHub compiles the sketch for the ESP32 and runs `tests/test_sync.py`, which checks that the sketch and the dashboard behave the same. Results are on the [Actions page](https://github.com/movdy2/Bakery-Oven-Temperature-Controller/actions).
+
+If you change `CODE/BakeryOvenController.ino`, copy it to `DOCS/` too, or the check fails.
+
 ## Test plan
 
 1. Verify low-voltage wiring and buck output before connecting the ESP32 or servo.
@@ -159,6 +165,7 @@ The supplied board provides **Wi-Fi, not wired Ethernet**. If a course requireme
 
 - [`CODE/BakeryOvenController.ino`](CODE/BakeryOvenController.ino) — integrated ESP32 firmware.
 - [`dashboard app/`](dashboard%20app/README.md) — web dashboard.
+- [`tests/`](tests) — automatic check that the sketch and the dashboard match.
 - [`ARDUINO_LIBRARIES.md`](DOCS/ARDUINO_LIBRARIES.md) / [العربية](DOCS/ARDUINO_LIBRARIES.ar.md) — libraries to install in the Arduino IDE.
 - [`CODE_GUIDE.md`](DOCS/Architecturer/CODE_GUIDE.md) — how the sketch works.
 - [`Design_Report.md`](DOCS/Architecturer/Design_Report.md) — editable detailed report.

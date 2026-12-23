@@ -17,7 +17,7 @@ Everything to install in the Arduino IDE before you upload `BakeryOvenController
 3. Open **Tools → Board → Boards Manager** and search for `esp32`.
 4. Choose **esp32 by Espressif Systems**, version **3.3.13**, and click **Install**.
 
-Do not use 4.0.0 yet. It came out in November 2026, is a big change, and some libraries do not work with it.
+This sketch also compiles with 4.0.0, but that version is very new (November 2026), so 3.3.13 is the safer choice.
 
 Do not install *Arduino ESP32 Boards* by Arduino. It is for a different board.
 
@@ -81,7 +81,6 @@ A separate library called **WiFi** in Library Manager is for old Arduino shields
 
 ## How this was checked
 
-The sketch and the five libraries, in the versions above, were type-checked against the real
-source code of ESP32 core 3.0.7 and 3.3.13 with no errors. For 3.3.13, the lower-level SDK
-headers came from an older release. The full ESP32 compiler and a real board were not
-available, so **Verify** in your Arduino IDE is the final check.
+GitHub compiles the sketch with the real ESP32 compiler after every push, using the library
+versions above and ESP32 core 3.3.13 and 4.0.0. See the [Actions page](https://github.com/movdy2/Bakery-Oven-Temperature-Controller/actions).
+It has not been tested on a real board yet.

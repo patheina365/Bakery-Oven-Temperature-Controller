@@ -52,7 +52,8 @@ older sketch that does not send it, the page redraws the LCD and says so.
 The limits (temperatures, times, heater steps) are read from
 `CODE/BakeryOvenController.ino` when `app.py` starts. After you change one in the sketch,
 upload it and restart `app.py`. If you change how the sketch *works*, change
-`controller.py` too.
+`controller.py` too, then run `python tests/test_sync.py` from the main folder. It needs g++.
+GitHub also runs it after every push.
 
 ## How it works
 
