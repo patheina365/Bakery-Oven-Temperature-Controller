@@ -1,0 +1,14 @@
+{% extends "frame.html" %}
+{% block title %}LCD{% endblock %}
+{% block body %}
+<div class="lcd-board {% if stale %}stale{% endif %}">
+  <svg class="lcd" viewBox="-1.5 -1.5 98 21" role="img" aria-label="LCD: {{ lines[0]|trim }}, {{ lines[1]|trim }}">
+    <defs>
+      <pattern id="cell" width="6" height="9" patternUnits="userSpaceOnUse"><rect class="lcd-cell" width="4.94" height="7.94"/></pattern>
+    </defs>
+    <rect width="96" height="18" fill="url(#cell)"/>
+    <path class="lcd-on" d="{{ dots }}"/>
+  </svg>
+</div>
+<p class="{{ 'lcd-note' if mode == 'real' else 'key-message' }}">{{ note }}</p>
+{% endblock %}

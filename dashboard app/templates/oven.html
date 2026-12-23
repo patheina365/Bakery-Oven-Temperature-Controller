@@ -1,0 +1,55 @@
+{% extends "frame.html" %}
+{% block title %}{{ t("oven_status") }}{% endblock %}
+{% block body %}
+<div class="status {% if alert %}alert{% endif %}">
+  <div class="status-line">
+    <h2>{{ title }}</h2>
+    <p class="time-left"><bdi>{{ time_left }}</bdi></p>
+  </div>
+  <p class="state-text">{{ text }}</p>
+</div>
+
+<ol class="steps">
+  {% for name, when in steps %}
+  <li class="{{ when }}" {% if when == "now" %}aria-current="step"{% endif %}>{{ name }}</li>
+  {% endfor %}
+</ol>
+
+<svg class="oven-svg" viewBox="8 6 504 290" role="img" aria-label="{{ t('oven_drawing') }}">
+  <rect class="body" x="9" y="8" width="502" height="262" rx="14"/>
+  <rect class="cavity" x="50" y="50" width="420" height="184" rx="4"/>
+  {% for x in (70, 204, 338) %}
+  <rect class="rod {% if loop.index <= heaters %}on{% endif %}" x="{{ x }}" y="212" width="112" height="8" rx="4"/>
+  {% endfor %}
+  <g transform="translate(392 128)">
+    <circle class="fan-ring" r="50"/>
+    <g class="fan {{ fan }}" style="animation-delay: {{ fan_delay }}">
+      {% for turn in (0, 120, 240) %}
+      <path transform="rotate({{ turn }})" d="M0 0C-6 -16 -4 -36 14 -42C24 -30 16 -12 0 0Z"/>
+      {% endfor %}
+    </g>
+    <circle class="fan-hub" r="7"/>
+  </g>
+  {% for probe in probes %}
+  <g class="probe {% if probe.bad %}bad{% endif %}" transform="translate({{ (84, 150, 216)[loop.index0] }} {{ (178, 128, 78)[loop.index0] }})">
+    <circle r="12"/><text class="n" y="5">{{ loop.index }}</text><text class="t" x="20" y="7">{{ probe.text }}</text>
+  </g>
+  {% endfor %}
+  {% if door_closed %}
+  <rect class="glass" x="44" y="44" width="432" height="196" rx="8"/>
+  <rect class="handle" x="170" y="24" width="180" height="10" rx="5"/>
+  {% else %}
+  <path class="flap" d="M44 238H476L500 292H20Z"/>
+  <path class="flap-glass" d="M74 246H446L460 282H60Z"/>
+  {% endif %}
+  {% if show_latch %}
+  <rect class="latch {% if locked %}locked{% endif %}" x="430" y="{{ 34 if locked else 20 }}" width="14" height="22" rx="3"/>
+  {% endif %}
+</svg>
+
+<dl class="readouts">
+  {% for name, value in readouts %}
+  <div><dt>{{ name }}</dt><dd><bdi>{{ value }}</bdi></dd></div>
+  {% endfor %}
+</dl>
+{% endblock %}

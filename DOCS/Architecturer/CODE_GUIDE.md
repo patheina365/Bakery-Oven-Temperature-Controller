@@ -1,6 +1,6 @@
 # Firmware Code Guide — Bakery Oven Temperature Controller
 
-This document explains [`BakeryOvenController.ino`](BakeryOvenController.ino): the program layout, the role of each module/function, required Arduino libraries, setup steps, and the control sequence. The firmware targets an **ESP32-WROOM-32 DevKit** and the supplied low-voltage prototype components.
+This document explains [`BakeryOvenController.ino`](../../CODE/BakeryOvenController.ino): the program layout, the role of each module/function, required Arduino libraries, setup steps, and the control sequence. The firmware targets an **ESP32-WROOM-32 DevKit** and the supplied low-voltage prototype components.
 
 > [!CAUTION]
 > The three heater outputs are LEDs in this prototype. Do not connect the ESP32 directly to real heating elements, mains voltage, a 12 V motor supply, or servo power. A real oven needs independent certified high-limit protection, isolated rated switching, and hardwired door protection.
@@ -24,6 +24,8 @@ The firmware integrates all functions in one Arduino sketch:
 The file has one `setup()` and one `loop()`. Device-specific work is separated into functions, but those functions share global state and are coordinated by the state machine.
 
 ## 2. Arduino libraries required
+
+Step-by-step installation, exact names, tested versions and common errors: [Arduino library guide](../ARDUINO_LIBRARIES.md) ([العربية](../ARDUINO_LIBRARIES.ar.md)).
 
 ### Install separately in Arduino IDE → Library Manager
 
@@ -96,7 +98,7 @@ The `State` enum defines the controller's modes:
 | `RECOVERY` | Heaters are off and fan reverses; bake time is paused until temperature recovers. |
 | `VENT` | Heaters remain off and fan extracts air; door stays locked until ventilation and safe-temperature conditions are met. |
 | `COMPLETE` | The controller unlocks and sounds the buzzer. Press `#` to acknowledge. |
-| `FAULT` | A sensor, door, or absolute-temperature problem has occurred; heater outputs are off. Reset is restricted to safe conditions. |
+| `FAULT` | A sensor, door, absolute-temperature, or slow-preheat (over 30 minutes) problem has occurred; the reason stays on the LCD and heater outputs are off. Reset is restricted to safe conditions. |
 
 `setState(next)` stores the new state and its start time. When the state changes to `BAKE`, it also resets the bake-timer reference so preheat/recovery time is not deducted from the bake duration.
 
@@ -108,18 +110,19 @@ The `State` enum defines the controller's modes:
 - **`setHeaterLevel(count)`** — turns on the first `count` LEDs, from 0 through 3.
 - **`setFan(forward, reverse)`** — commands the L298N direction inputs. It prevents both directions from being active together and inserts a 500 ms break-before-make delay when changing direction.
 - **`lockDoor(locked)`** — sends one of the configured servo angles. The angles must be calibrated for the demonstration latch; this is not a safety-rated lock.
-- **`enterFault(message)`** — turns the heater LEDs off, requests fan stop, enables the alarm, changes state to `FAULT`, and displays a fault message.
+- **`enterFault(message)`** — turns the heater LEDs off, requests fan stop, enables the alarm, changes state to `FAULT`, and stores the reason so the LCD keeps showing it until reset.
 
 ### Temperature and heating
 
-- **`readTemperatures()`** — reads OneWire enumeration indexes 0, 1, and 2; rejects disconnected, NaN, or out-of-range readings; calculates `averageC` and `hottestC`; sets `sensorsValid`.
-- **`stagedHeat(errorC)`** — returns 3 LEDs for error ≥25 °C, 2 for ≥15 °C, 1 for ≥5 °C, otherwise 0.
+- **`readTemperatures()`** — reads OneWire enumeration indexes 0, 1, and 2; rejects disconnected, NaN, or out-of-range readings, and a sudden reading of exactly 85 °C (the DS18B20 value after losing power). One or two bad readings in a row keep the last good value; the third sets `probeFailed`. It calculates `averageC` and `hottestC`; sets `sensorsValid`.
+- **`stagedHeat(errorC)`** — returns 3 LEDs for error ≥25 °C, 2 for ≥15 °C, 1 for above 2 °C, otherwise 0. One stage stays on until baking can start (setpoint −2 °C).
 
 The three physical probe locations are not automatically identified by position: DallasTemperature indexes the devices discovered on the shared bus. During commissioning, identify and document which index is inlet, center, and upper/exhaust. For a final design, use each sensor's unique ROM address rather than relying on index order.
 
 ### Keypad and starting a cycle
 
-- **`handleKeypad()`** — reads one keypad event at a time while the controller is in `IDLE`.
+- **`handleKeypad()`** — reads one keypad event at a time: settings in `IDLE`, `D` to stop a running cycle, and `#` to acknowledge or reset.
+- **`stopCycle()`** — turns the heaters off at once and enters `VENT`, so the door stays locked until the oven is cool.
 - **`startCycle()`** — converts the entered text, checks the allowed setpoint and duration, requires a closed door and valid sensors, locks the door, initializes the countdown, and enters `PREHEAT`.
 
 Keypad commands:
@@ -131,6 +134,7 @@ Keypad commands:
 | Number keys | Append digits to the selected field |
 | `*` | Clear the selected field |
 | `#` in IDLE | Validate settings and try to start |
+| `D` in PREHEAT, BAKE or cooling | Stop the cycle and ventilate |
 | `#` in COMPLETE | Acknowledge completion and return to IDLE |
 | `#` in FAULT | Reset only if door is closed, sensors are valid, and hottest reading is below 45 °C |
 
@@ -142,11 +146,11 @@ If no settings are edited, the initialized defaults are **90 °C** and **10 minu
 
 1. Reads the door reed switch.
 2. Refreshes sensors during `FAULT` and keeps heaters off.
-3. Reads and validates all three temperatures; a failed reading causes a fault.
+3. Reads and validates all three temperatures; the third bad reading in a row from a probe causes a fault.
 4. Causes a fault at or above the 120 °C software limit.
-5. If restarting in `IDLE` with the door closed and the oven above 45 °C, starts a ventilation cycle.
+5. If restarting in `IDLE` with the door closed and the oven above 45 °C, starts a ventilation cycle. After a finished ventilation the limit is 50 °C, so leftover heat does not start it again.
 6. Detects an open door during active cycle states and enters a fault.
-7. In `PREHEAT`, runs the fan forward, stages the LEDs by temperature error, and enters `BAKE` when the average reaches setpoint −2 °C.
+7. In `PREHEAT`, runs the fan forward, stages the LEDs by temperature error, and enters `BAKE` when the average reaches setpoint −2 °C. After 30 minutes without reaching it, faults with `Preheat too slow`.
 8. In `BAKE`, regulates the LEDs and counts down the bake time.
 9. If overheating is detected, enters `RECOVERY`: heaters off, fan reverse, bake timer paused. It resumes when average ≤ setpoint +2 °C and hottest ≤ setpoint +5 °C.
 10. At bake-time expiry, turns off the heaters and enters `VENT`.
@@ -156,9 +160,11 @@ Over-temperature recovery begins when hottest temperature reaches setpoint +8 °
 
 ### Display, network, and buzzer
 
-- **`updateDisplay()`** — updates the 16×2 LCD without a long delay. Pages rotate approximately every 2.5 seconds: setpoint/duration, average, individual probe readings, and bake time or door status.
-- **`sendTelemetry()`** — when Wi-Fi is connected, sends a JSON UDP datagram every 2 seconds to `supervisorIp` at port 5005. The local UDP port is 5006. It uses `sensors_valid`; when false, temperature fields are placeholders and must not be interpreted as readings.
-- **`updateBuzzer()`** — sounds a short tone periodically while `alarmEnabled` is true.
+- **`OvenLcd`** — the LCD object. It works like `LiquidCrystal_I2C` and also remembers the text on the screen, for the telemetry.
+- **`showMessage(text)`** — shows a short message for one second without stopping the program.
+- **`updateDisplay()`** — updates the 16×2 LCD without a long delay. Pages rotate approximately every 2.5 seconds: setpoint/duration, average, individual probe readings, and bake time or door status. The settings page stays on for 10 seconds after a key press, and during a fault the first line always shows the reason.
+- **`sendTelemetry()`** — when Wi-Fi is connected, sends a JSON UDP datagram twice per second to `supervisorIp` at port 5005. The local UDP port is 5006. It also sends the two LCD lines (`lcd1`, `lcd2`), so the dashboard shows exactly what the oven shows. It uses `sensors_valid`; when false, temperature fields are placeholders and must not be interpreted as readings.
+- **`updateBuzzer()`** — switches the active buzzer on for 0.2 seconds every second while `alarmEnabled` is true. An active buzzer makes its own tone, so the pin only goes on and off.
 
 UDP is best-effort and does not guarantee delivery. The supervisory computer should treat missing/stale packets as a communication loss. Telemetry is monitoring-only; this firmware does not accept remote setpoint commands.
 
@@ -166,7 +172,7 @@ UDP is best-effort and does not guarantee delivery. The supervisory computer sho
 
 ### `setup()` runs once
 
-It configures the heater/fan/door/buzzer pins, starts I²C and the LCD, attaches the servo, initializes the DS18B20 bus, requests the first asynchronous sensor conversion, reads the initial door state, and attempts to join the configured Wi-Fi network. Wi-Fi connection is allowed up to 10 seconds before continuing without telemetry.
+It configures the heater/fan/door/buzzer pins, starts I²C and the LCD, attaches the servo, initializes the DS18B20 bus, requests the first asynchronous sensor conversion, reads the initial door state, and starts joining the configured Wi-Fi network. A closed door is held locked until the first temperature reading, because the oven may still be hot after a power cut. Wi-Fi connects in the background, so control starts at once even without a network.
 
 ### `loop()` repeats for the life of the board
 
@@ -182,7 +188,7 @@ send telemetry if due and connected
 update buzzer
 ```
 
-The sketch uses `millis()` intervals for sampling, display updates, and telemetry instead of a long blocking delay in the main control loop. Short delays are used only for operator feedback after invalid input or failed start.
+The sketch uses `millis()` intervals for sampling, display updates, and telemetry instead of a long blocking delay in the main control loop. There is no `delay()` in the sketch: messages such as `Invalid settings` stay on the LCD for one second (`showMessage()`) while control keeps running.
 
 ## 8. Timing and control constants
 
@@ -190,17 +196,21 @@ The sketch uses `millis()` intervals for sampling, display updates, and telemetr
 |---|---:|---|
 | `SAMPLE_MS` | 1000 ms | Temperature/control interval |
 | `DISPLAY_MS` | 500 ms | LCD refresh interval |
-| `TELEMETRY_MS` | 2000 ms | Wi-Fi report interval |
+| `TELEMETRY_MS` | 500 ms | Wi-Fi report interval |
 | `VENT_MIN_MS` | 60000 ms | Minimum forced ventilation time |
 | `FAN_DEADTIME_MS` | 500 ms | Fan direction change interlock |
 | `MAX_SETPOINT_C` | 110 °C | DS18B20-compatible setpoint cap with margin |
 | `ABSOLUTE_LIMIT_C` | 120 °C | Software fault threshold; not a substitute for hardware high-limit |
 | `DOOR_SAFE_C` | 45 °C | Maximum probe reading before the door is unlocked |
+| `REVENT_C` | 50 °C | After a finished ventilation, a new one starts only above this |
+| `MAX_BAD_READS` | 3 | Bad readings in a row before a probe counts as failed |
+| `PREHEAT_MAX_MS` | 30 min | Longest preheat before a fault |
 
 ## 9. Troubleshooting
 
 | Symptom | Checks |
 |---|---|
+| `redefinition of enumerator 'IDLE'` | Old version of the sketch. The Keypad library also uses the name `IDLE`; the current sketch avoids it with `enum class State` |
 | Compile error for a header | Install the named library; confirm the selected ESP32 board and LCD library API (`lcd.init()`) |
 | LCD blank or garbled | Check I²C wiring, address `0x27`, contrast, supply voltage, and I²C level shifting |
 | Sensor fault | Check shared DATA wiring, 4.7 kΩ pull-up to 3.3 V, sensor power, OneWire bus, and probe enumeration |

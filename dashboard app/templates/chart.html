@@ -1,0 +1,16 @@
+{% extends "frame.html" %}
+{% block seconds %}2{% endblock %}
+{% block title %}{{ t("chart") }}{% endblock %}
+{% block body %}
+<div class="plot" role="img" aria-label="{{ t('chart') }}. {{ latest }}">
+  {% for g in grid %}<span class="grid-line" style="top: {{ g.y }}%"><b>{{ g.text }}</b></span>{% endfor %}
+  {% for m in marks %}
+  <span class="mark {% if m.first %}first{% endif %} {% if m.room >= 20 %}roomy{% elif m.room < 7 %}tight{% endif %}" style="left: {{ m.x }}%"><b><bdi>{{ m.name }}</bdi></b></span>
+  {% endfor %}
+  <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+    <path class="target" d="{{ target }}"/>
+    {% for d in lines %}<path class="line{{ loop.index }}" d="{{ d }}"/>{% endfor %}
+  </svg>
+  {% for item in times %}<span class="time {% if loop.first %}now{% endif %}" style="left: {{ item.x }}%"><bdi>{{ item.text }}</bdi></span>{% endfor %}
+</div>
+{% endblock %}

@@ -1,0 +1,50 @@
+# Runs on GitHub after every push. Nothing is uploaded to a board.
+name: Check
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    name: Compile for ESP32 (core ${{ matrix.core }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        core: ["3.3.13", "4.0.0"]
+    env:
+      ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install the ESP32 board package
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@${{ matrix.core }}
+      - name: Install the libraries (same versions as DOCS/ARDUINO_LIBRARIES.md)
+        run: |
+          arduino-cli lib update-index
+          arduino-cli lib install "Keypad@3.1.1" "OneWire@2.3.8" "DallasTemperature@4.1.0" "LiquidCrystal I2C@1.1.2" "ESP32Servo@6.0.0"
+      - name: Compile
+        run: |
+          mkdir BakeryOvenController
+          cp CODE/BakeryOvenController.ino BakeryOvenController/
+          arduino-cli compile --fqbn esp32:esp32:esp32 BakeryOvenController
+
+  sync:
+    name: Sketch and dashboard match
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r "dashboard app/requirements.txt"
+      - run: python tests/test_sync.py

@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="{{ lang }}" dir="{{ dir }}" {% if theme %}data-theme="{{ theme }}"{% endif %}>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="{{ theme or 'light dark' }}">
+  {# This line makes the part update by itself without JavaScript. #}
+  <meta http-equiv="refresh" content="{% block seconds %}1{% endblock %}">
+  <title>{% block title %}{% endblock %}</title>
+  <link rel="stylesheet" href="{{ css }}">
+</head>
+<body class="frame">
+{% block body %}{% endblock %}
+</body>
+</html>

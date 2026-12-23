@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="{{ lang }}" dir="{{ dir }}" {% if theme %}data-theme="{{ theme }}"{% endif %}>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="{{ theme or 'light dark' }}">
+  <title>{{ t("title") }}</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="{{ css }}">
+</head>
+<body class="page">
+
+{% set page = "virtual_page" if mode == "virtual" else "real_page" %}
+<header class="top">
+  <h1>{{ t("title") }}</h1>
+  <nav class="segmented" aria-label="{{ t('source') }}">
+    <a href="{{ url_for('virtual_page') }}" {% if mode == "virtual" %}aria-current="page"{% endif %}>{{ t("virtual_oven") }}</a>
+    <a href="{{ url_for('real_page') }}" {% if mode == "real" %}aria-current="page"{% endif %}>{{ t("real_oven") }}</a>
+  </nav>
+  <div class="choices">
+    {% if lang == "ar" %}
+    <a href="{{ url_for(page, lang='en') }}" lang="en">English</a>
+    {% else %}
+    <a href="{{ url_for(page, lang='ar') }}" lang="ar">العربية</a>
+    {% endif %}
+    {# CSS shows the one that is not in use. #}
+    <a class="to-dark" href="{{ url_for(page, theme='dark') }}" title="{{ t('dark_theme') }}">{{ t("dark") }}</a>
+    <a class="to-light" href="{{ url_for(page, theme='light') }}" title="{{ t('light_theme') }}">{{ t("light") }}</a>
+  </div>
+</header>
+
+<main>
+  <section class="device" aria-label="{{ t('controller') }}">
+    <iframe class="lcd-frame" name="lcd" title="LCD" src="{{ url_for('lcd', mode=mode) }}"></iframe>
+
+    {# The answer loads in the LCD frame, so this page never reloads. #}
+    <form class="keypad" method="post" action="{{ url_for('press_key') }}" target="lcd" aria-label="{{ t('keypad') }}">
+      {% for key in keys %}
+      <button name="key" value="{{ key }}" {% if key not in "0123456789" %}class="red"{% endif %} {% if mode == "real" %}disabled{% endif %}>{{ key }}</button>
+      {% endfor %}
+    </form>
+
+    {% if mode == "real" %}
+    <p class="key-message">{{ t("real_keypad") }}</p>
+    {% endif %}
+    <dl class="key-help">
+      <div><dt>A</dt><dd>{{ t("help_a", min=limits.min, max=limits.max) }}</dd></div>
+      <div><dt>B</dt><dd>{{ t("help_b", max=limits.minutes) }}</dd></div>
+      <div><dt>*</dt><dd>{{ t("help_star") }}</dd></div>
+      <div><dt>#</dt><dd>{{ t("help_hash") }}</dd></div>
+      <div><dt>D</dt><dd>{{ t("help_d") }}</dd></div>
+    </dl>
+  </section>
+
+  <section class="oven" aria-label="{{ t('oven_status') }}">
+    <iframe class="oven-frame" name="oven" title="{{ t('oven_status') }}" src="{{ url_for('oven', mode=mode) }}"></iframe>
+
+    {% if mode == "virtual" %}
+    <form class="tests" method="post" action="{{ url_for('change_oven') }}" target="oven">
+      <button name="do" value="open">{{ t("open_door") }}</button>
+      <button name="do" value="close">{{ t("close_door") }}</button>
+      <button name="do" value="heat">{{ t("add_heat") }}</button>
+      <button name="do" value="restart">{{ t("restart") }}</button>
+      <div class="group" role="group" aria-label="{{ t('unplug') }}">
+        <span>{{ t("unplug") }}</span>
+        <span class="segmented">
+          {% for n in (1, 2, 3) %}<button name="do" value="probe{{ n }}" aria-label="{{ t('unplug') }} {{ n }}">{{ n }}</button>{% endfor %}
+        </span>
+      </div>
+      <div class="group" role="group" aria-label="{{ t('speed') }}">
+        <span>{{ t("speed") }}</span>
+        <span class="segmented">
+          {% for n in (1, 10, 60) %}<button name="do" value="speed{{ n }}"><bdi>{{ n }}×</bdi></button>{% endfor %}
+        </span>
+      </div>
+    </form>
+    {% endif %}
+  </section>
+
+  <section class="chart" aria-label="{{ t('chart') }}">
+    <div class="chart-head">
+      <h2>{{ t("temperature") }}</h2>
+      <ul class="legend">
+        <li class="p1">1 {{ t("inlet") }}</li><li class="p2">2 {{ t("center") }}</li><li class="p3">3 {{ t("upper") }}</li><li class="target">{{ t("target") }}</li>
+      </ul>
+      <a class="download" href="{{ url_for('data', mode=mode) }}">{{ t("download") }}</a>
+    </div>
+    <iframe class="chart-frame" title="{{ t('chart') }}" src="{{ url_for('chart', mode=mode) }}"></iframe>
+  </section>
+</main>
+
+</body>
+</html>
