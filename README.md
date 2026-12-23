@@ -1,174 +1,205 @@
 # Bakery Oven Temperature Controller
 
-A low-cost embedded-systems prototype for monitoring three oven-air locations, staging simulated heating elements, reversing a fan for cooling/ventilation, and enforcing a door interlock. The prototype uses an **ESP32-WROOM-32**, three **DS18B20** sensors, a 4×4 keypad, a 16×2 I²C LCD, an L298N-driven DC fan, three heater-indicator LEDs, a servo latch demo, a reed switch, an active buzzer, and Wi-Fi telemetry.
+[![Check](https://github.com/movdy2/Bakery-Oven-Temperature-Controller/actions/workflows/check.yml/badge.svg)](https://github.com/movdy2/Bakery-Oven-Temperature-Controller/actions/workflows/check.yml)
+
+A small bakery oven controller built with an **ESP32**, plus a **dashboard app** that shows the oven in a web browser.
+
+You type a temperature and a time on the keypad. The controller heats the oven, bakes for that time, blows the hot air out, and unlocks the door when the oven is cool.
+
+![Dashboard with the virtual LCD, the keypad, the oven drawing and the temperature chart](DOCS/images/dashboard-light.png)
 
 > [!CAUTION]
-> **Educational low-voltage prototype only.** The three LEDs simulate heater elements. Never connect ESP32 pins directly to mains, real heater elements, a motor's power input, or servo power. A real oven requires independent certified over-temperature protection, isolated appropriately-rated switching, a hardwired door interlock, protective earthing, and qualified engineering review. The hobby servo is not a safety-rated door lock.
-
-> [!WARNING]
-> **DS18B20 temperature limit:** These sensors are rated up to **+125 °C**. The firmware restricts the setpoint to **50–110 °C** and faults at 120 °C. Many bakery recipes require higher temperatures. For a real/higher-temperature oven, replace the probes with K-type thermocouples and MAX6675/MAX31855 interfaces, then adapt and validate the firmware. Do not exceed the DS18B20 rating.
+> **This is a low-voltage school prototype.** Three LEDs stand in for the heaters. Never connect the ESP32 to mains voltage or real heaters. A real oven needs its own certified over-temperature protection, a hardwired door switch, proper earthing and a qualified engineer. The small servo is not a safety lock.
 
 ## Contents
 
-- [Features](#features)
-- [System architecture](#system-architecture)
-- [Hardware](#hardware)
-- [Pin map](#pin-map)
-- [Software setup](#software-setup)
-- [Dashboard](#dashboard)
-- [Operator procedure](#operator-procedure)
-- [Control sequence](#control-sequence)
-- [Wi-Fi telemetry](#wi-fi-telemetry)
+- [What it does](#what-it-does)
+- [Try it without hardware](#try-it-without-hardware)
+- [Build the real one](#build-the-real-one)
+- [Connect the dashboard to the oven](#connect-the-dashboard-to-the-oven)
+- [Use the oven](#use-the-oven)
+- [How it decides](#how-it-decides)
 - [Test plan](#test-plan)
-- [Known limitations](#known-limitations)
-- [Project files](#project-files)
+- [Limits of this prototype](#limits-of-this-prototype)
+- [All documents](#all-documents)
 
-## Features
+## What it does
 
-- Three-point temperature sampling over a shared OneWire bus.
-- Average temperature for staged heating; hottest probe for over-temperature checks.
-- Three-stage heater simulation using LEDs.
-- Forward fan circulation and reverse fan ventilation with a break-before-make interval.
-- Keypad entry for setpoint and baking duration.
-- LCD status display, door reed switch, servo latch demonstration, and audible warning.
-- Mandatory post-bake ventilation: at least 60 seconds and until every probe is at or below 45 °C.
-- Wi-Fi UDP JSON monitoring to a configurable supervisor IP.
-- [Dashboard](dashboard%20app/README.md) in English and Arabic, light and dark, with a virtual oven and a live copy of the real LCD.
+**The oven (ESP32)**
+- Measures the air in three places, and heats in three steps.
+- Pauses the timer and cools down if the oven gets too hot.
+- Keeps the door locked until every probe is at 45 °C or less, even after a power cut.
+- Stops and shows the reason if a probe fails, the door opens, or the oven gets too hot or heats too slowly.
+- Sends its data over Wi-Fi twice per second.
 
-## System architecture
+**The dashboard app (Python)**
+- **Virtual oven:** try the whole controller on your computer, with no hardware.
+- **Real oven:** see the real LCD, temperatures, heaters, fan, door and buzzer live.
+- English and Arabic, light and dark, on a computer or a phone.
+- Temperature chart, with a download for Excel.
 
-![System architecture](DOCS/Architecturer/System_Architecture.png)
+## Try it without hardware
 
-```mermaid
-flowchart LR
-  S[3 × DS18B20] -->|OneWire GPIO 4| MCU[ESP32-WROOM-32]
-  K[4×4 Keypad] <--> MCU
-  MCU --> LCD[16×2 I²C LCD]
-  D[Reed door switch] --> MCU
-  MCU --> H[3 heater LEDs]
-  MCU --> L[L298N] --> F[12 V reversible DC fan]
-  MCU --> SV[Servo latch demo]
-  MCU --> B[2N2222 + active buzzer]
-  MCU -. Wi-Fi UDP JSON .-> SC[Supervisory receiver]
-```
-
-## Hardware
-
-See [`COMPONENTS.md`](DOCS/Architecturer/COMPONENTS.md) for the full bill of materials. The supply arrangement is intended for a low-voltage bench prototype:
-
-- 12 V adapter powers the fan driver and the buck-converter input.
-- Adjust the buck output to **5.0 V before connecting loads**. Use it for the servo/peripherals and, if supported by the exact DevKit, its 5 V/VIN input.
-- Connect low-voltage grounds appropriately; never feed 12 V to an ESP32 GPIO or 3.3 V rail.
-- Power the servo from the 5 V buck rail, not from the ESP32 3.3 V pin; place the 470 µF capacitor across the servo rail with correct polarity.
-- ESP32 GPIOs are **not 5 V tolerant**. Ensure the LCD backpack does not pull SDA/SCL up to 5 V; use a bidirectional I²C level shifter if needed.
-- Use a reversible brushed DC fan compatible with the L298N. Many brushless computer fans are not designed to reverse and may be damaged.
-
-## Pin map
-
-| Function | ESP32 pin(s) | Wiring notes |
-|---|---:|---|
-| DS18B20 data | GPIO 4 | All three sensors share the bus; 4.7 kΩ pull-up from data to 3.3 V |
-| Keypad rows | GPIO 13, 14, 16, 17 | Four scan outputs |
-| Keypad columns | GPIO 34, 35, 36, 39 | Input-only pins; each needs an external 10 kΩ pull-up to 3.3 V |
-| LCD SDA / SCL | GPIO 21 / 22 | I²C; level-shift if backpack pull-ups are at 5 V |
-| Heater LEDs 1–3 | GPIO 18, 19, 23 | Each LED in series with 220 Ω resistor |
-| L298N IN1 / IN2 | GPIO 25 / 26 | Direction inputs; ENA jumper fitted for full-speed demo |
-| Servo signal | GPIO 32 | Separate 5 V servo supply |
-| Reed switch | GPIO 33 | `INPUT_PULLUP`; closed switch pulls input to GND (LOW) |
-| Buzzer transistor base | GPIO 5 | GPIO through 1 kΩ to 2N2222 base |
-
-**DS18B20 mapping:** The firmware reads sensors by OneWire enumeration index. Verify which physical probe is index 0/1/2 during commissioning. A robust production version should map each probe using its unique ROM address.
-
-## Software setup
-
-1. Install Arduino IDE and the ESP32 board support package.
-2. Select an ESP32 DevKit / ESP32-WROOM-32 board.
-3. Install the five libraries: `Keypad`, `OneWire`, `DallasTemperature`, `LiquidCrystal I2C`, and `ESP32Servo`. Exact names, versions and common errors: [Arduino library guide](DOCS/ARDUINO_LIBRARIES.md) ([العربية](DOCS/ARDUINO_LIBRARIES.ar.md)).
-4. Open [`BakeryOvenController.ino`](CODE/BakeryOvenController.ino).
-5. Set `WIFI_SSID`, `WIFI_PASSWORD`, and `supervisorIp` near the top of the sketch.
-6. Verify wiring and sensor limits; compile and upload to the ESP32.
-
-## Dashboard
+You need [Python](https://www.python.org/downloads/) 3.9 or newer.
 
 ```
+git clone https://github.com/movdy2/Bakery-Oven-Temperature-Controller.git
+cd Bakery-Oven-Temperature-Controller
 cd "dashboard app"
 pip install -r requirements.txt
 python app.py
 ```
 
-Open <http://localhost:8000>. **Virtual oven** works without hardware. **Real oven** shows the ESP32 over Wi-Fi. The dashboard reads its limits from the sketch, so a limit is changed in one place only. See [its README](dashboard%20app/README.md).
+Open <http://localhost:8000> and press these keys on the page: `A` `9` `0`, then `B` `2`, then `#`. The oven heats to 90 °C and bakes for 2 minutes. Choose **60×** to make it faster.
 
-## Operator procedure
+More about it: **[Dashboard guide](dashboard%20app/README.md)**
 
-- In `IDLE`, press `A` to select and clear the temperature field; enter an integer in °C.
-- Press `B` to select and clear the duration field; enter whole minutes.
-- `*` clears the selected field; `#` validates and starts the cycle.
-- The LCD keeps showing the settings for 10 seconds after each key press.
-- `D` stops a running cycle: heaters turn off at once, then the normal ventilation runs before the door unlocks.
-- Defaults are 90 °C and 10 minutes when neither field is edited.
-- Allowed setpoint: 50–110 °C. Allowed duration: 1–240 minutes.
-- The door must be closed and all sensors must be valid before starting.
-- The bake timer starts after preheat reaches the target band and pauses during over-temperature recovery.
-- After timer expiry, heaters turn off and the fan reverses. The door remains locked for at least 60 seconds and until all probes are at or below 45 °C.
-- The buzzer signals completion. Press `#` to acknowledge and return to idle.
-- After a reset, a closed door is held locked until the first temperature reading (about one second). If the oven is above 45 °C, the firmware then enters a ventilation cycle rather than returning directly to ready. Wi-Fi connects in the background and never delays this.
-- After a finished ventilation, stored heat may lift the oven slightly. A new ventilation starts only above 50 °C.
-- One or two bad readings in a row from a probe are ignored and the last good value is kept. The third causes a `DS18B20 error` fault. A sudden reading of exactly 85 °C, which a DS18B20 gives after losing power, counts as bad.
+The same page in Arabic with the dark theme:
 
-## Control sequence
+<img src="DOCS/images/dashboard-dark-arabic.png" alt="The dashboard in Arabic with the dark theme" width="600">
 
-| State | Behavior |
+## Build the real one
+
+### 1. Parts
+
+The full list is in [`COMPONENTS.md`](DOCS/Architecturer/COMPONENTS.md), with photos in [`DOCS/PARTS`](DOCS/PARTS). This is how they connect:
+
+![System architecture: probes, keypad, LCD and door switch connect to the ESP32, which drives the LEDs, fan, servo and buzzer and sends data to the dashboard app](DOCS/Architecturer/System_Architecture.png)
+
+### 2. Wiring
+
+| Part | ESP32 pin | Notes |
+|---|---|---|
+| DS18B20 probes (all three) | GPIO 4 | One shared wire, with 4.7 kΩ to 3.3 V |
+| Keypad rows | GPIO 13, 14, 16, 17 | |
+| Keypad columns | GPIO 34, 35, 36, 39 | Each needs its own 10 kΩ to 3.3 V |
+| LCD SDA / SCL | GPIO 21 / 22 | See the 5 V warning below |
+| Heater LEDs 1–3 | GPIO 18, 19, 23 | Each through 220 Ω |
+| L298N IN1 / IN2 | GPIO 25 / 26 | Leave the ENA jumper on |
+| Servo signal | GPIO 32 | Power the servo from the 5 V converter |
+| Door switch | GPIO 33 | Closed door connects the pin to GND |
+| Buzzer | GPIO 5 | Through 1 kΩ to the 2N2222 transistor |
+
+> [!WARNING]
+> - Set the buck converter to **5.0 V before** you connect anything to it.
+> - ESP32 pins accept **3.3 V only**. If the LCD module pulls SDA and SCL up to 5 V, use a level shifter.
+> - Never put 12 V on an ESP32 pin. Connect all grounds together.
+> - Put the 470 µF capacitor across the servo power, the right way round.
+> - Use a fan motor that is allowed to run backwards. Many computer fans are not.
+
+### 3. Upload the sketch
+
+1. Install the ESP32 board package and the five libraries: [Arduino library guide](DOCS/ARDUINO_LIBRARIES.md) ([بالعربية](DOCS/ARDUINO_LIBRARIES.ar.md)).
+2. Open [`CODE/BakeryOvenController.ino`](CODE/BakeryOvenController.ino).
+3. For the dashboard, set your Wi-Fi name, password and `supervisorIp` near the top. The oven also works without Wi-Fi.
+4. Click **Verify**, then **Upload**.
+
+Find out which probe is number 1, 2 and 3 by warming each one in your hand. The order depends on the probes, not on where you put them.
+
+## Connect the dashboard to the oven
+
+1. Put the ESP32 and the computer on the same **2.4 GHz** Wi-Fi.
+2. Run `python app.py` and open **Real oven**. While it waits, the page shows this computer's address.
+3. Write that address in the sketch, with commas, and upload it again:
+
+   ```cpp
+   IPAddress supervisorIp(192, 168, 1, 100);
+   ```
+
+The dashboard only watches the real oven. It cannot start, stop or change anything on it. If it keeps waiting, see [Problems](dashboard%20app/README.md#problems).
+
+## Use the oven
+
+| Key | What it does |
 |---|---|
-| `IDLE` | Outputs off; keypad entry and temperature display. A hot closed oven after reset enters ventilation. |
-| `PREHEAT` | Door locked; fan forward; staged heater LEDs on according to temperature deficit. |
-| `BAKE` | Temperature regulation continues; baking timer counts down. |
-| `RECOVERY` | Heaters off; fan reversed; timer pauses until temperature returns to the recovery band. |
-| `VENT` | Heaters off; fan reversed; door remains locked until minimum vent time and safe-temperature conditions are met. |
-| `COMPLETE` | Door unlocks and buzzer repeats until acknowledged. |
-| `FAULT` | Heater LEDs off; sensor/door/absolute-temperature/slow-preheat fault is latched, and its reason stays on the LCD, until safe reset conditions are met. |
+| `A` | Type the temperature, 50–110 °C |
+| `B` | Type the minutes, 1–240 |
+| `*` | Clear the number |
+| `#` | Start, confirm, or reset a fault |
+| `D` | Stop. The oven still cools down before the door unlocks |
 
-Heating stages are illustrative: error ≥25 °C → 3 LEDs; 15–24.9 °C → 2; above 2 °C → 1; 2 °C or less → 0. One stage stays on until the bake-start band (setpoint −2 °C) is reached, so preheat cannot stop short of it. If preheat takes longer than 30 minutes, the controller faults with `Preheat too slow`. Over-temperature recovery begins when the hottest reading reaches setpoint +8 °C or the average reaches setpoint +5 °C. The absolute software fault threshold is 120 °C.
+If you change nothing, it uses 90 °C and 10 minutes. The door must be closed to start.
 
-## Wi-Fi telemetry
+### If it shows a fault
 
-The ESP32 sends read-only UDP JSON to the configured supervisor on port **5005** twice per second while connected. The local UDP port is 5006. The payload reports state, sensor validity, temperatures, setpoint, set minutes, remaining seconds, heater stage, fan direction, door and latch status, buzzer, the fault reason (empty when there is no fault), and the two lines on the LCD.
+The heaters turn off, the buzzer beeps, and the reason stays on the LCD.
 
-The supplied board provides **Wi-Fi, not wired Ethernet**. If a course requirement explicitly demands an Ethernet cable, add a compatible Ethernet module or use an Ethernet-capable ESP32 board. UDP does not guarantee delivery; the receiver should mark data stale if updates stop. The firmware does not accept remote setpoint commands.
+| LCD text | What happened |
+|---|---|
+| `DS18B20 error` | A probe gave three bad readings in a row |
+| `Door interlock!` | The door opened during a cycle |
+| `Over temperature` | A probe reached 120 °C |
+| `Preheat too slow` | The oven did not reach the temperature in 30 minutes |
+
+To reset: fix the cause, close the door, wait until every probe is below 45 °C, then press `#`.
+
+## How it decides
+
+| Step | What happens | It ends when |
+|---|---|---|
+| `IDLE` | Waits for your settings | You press `#` |
+| `PREHEAT` | Door locked, heaters on, fan forward | The average is within 2 °C of the target |
+| `BAKE` | Holds the temperature, timer runs | The timer reaches zero |
+| `RECOVERY` | Too hot: heaters off, fan backward, timer paused | The oven is back near the target |
+| `VENT` | Heaters off, fan blows the hot air out, door locked | 60 seconds have passed and every probe is at 45 °C or less |
+| `COMPLETE` | Door unlocked, buzzer beeps | You press `#` |
+| `FAULT` | Heaters off, reason on the LCD | You reset it |
+
+The LCD shows `RECOVERY` as `COOLING` and `COMPLETE` as `DONE`.
+
+- **Heaters:** 25 °C or more below the target turns on 3, 15 °C or more turns on 2, and more than 2 °C turns on 1.
+- **Too hot:** one probe 8 °C above the target, or the average 5 °C above it.
+- **After a power cut:** a closed door stays locked until the first reading. An oven above 45 °C cools down first.
+- **After cooling:** leftover heat may warm the oven a little. The fan starts again only above 50 °C.
+- **Bad readings:** one or two in a row are ignored. A sudden reading of exactly 85 °C also counts as bad, because a DS18B20 gives it after losing power.
+
+Every function and number is explained in the [Code guide](DOCS/Architecturer/CODE_GUIDE.md).
 
 ## Automatic checks
 
-After every push, GitHub compiles the sketch for the ESP32 and runs `tests/test_sync.py`, which checks that the sketch and the dashboard behave the same. Results are on the [Actions page](https://github.com/movdy2/Bakery-Oven-Temperature-Controller/actions).
+After every push, GitHub compiles the sketch for the ESP32 and checks that the sketch and the dashboard behave the same ([`tests/test_sync.py`](tests/test_sync.py)). See the [results](https://github.com/movdy2/Bakery-Oven-Temperature-Controller/actions).
 
-If you change `CODE/BakeryOvenController.ino`, copy it to `DOCS/` too, or the check fails.
+If you change the sketch in `CODE/`, copy it to `DOCS/` too, or the check fails.
 
 ## Test plan
 
-1. Verify low-voltage wiring and buck output before connecting the ESP32 or servo.
-2. Test LCD, keypad, and all three sensors at room temperature; label sensor indices.
-3. Disconnect one sensor and confirm the fault response and heater LEDs off within about 4 seconds.
-4. Verify door-closed start requirement and door-open fault behavior.
-5. Use LEDs to test heater staging; use a safe temperature simulator or controlled warm-air source for recovery tests.
-6. Run a short cycle and confirm the 60-second minimum ventilation and ≤45 °C unlock condition.
-7. Check that the buzzer beeps once per second, that `#` acknowledges it, and Wi-Fi JSON reception.
-8. Restart the board with a warm oven (above 45 °C) and confirm the door stays locked and ventilation starts.
-9. Do not connect actual heater elements or test above the DS18B20 rated limit.
+The sketch compiles, and it was tested in simulation. **It has not been tested on a real board yet.** Test in this order:
 
-## Known limitations
+1. Check the wiring and the 5 V output before you connect the ESP32 or the servo.
+2. Test the LCD, the keypad and the three probes at room temperature.
+3. Unplug one probe. The fault should appear within about 4 seconds.
+4. Try to start with the door open. It should refuse. Then open the door during a cycle. It should stop with a fault.
+5. Warm the probes gently to check the heater steps and the cooling.
+6. Run a short cycle. The door should stay locked for at least 60 seconds and until every probe is at 45 °C or less.
+7. Check that the buzzer beeps once per second at the end, and that `#` stops it.
+8. Restart the board above 45 °C. The door should stay locked and the fan should run backward.
+9. Open **Real oven** in the dashboard and compare it with the LCD.
 
-- DS18B20s are unsuitable for many normal bakery setpoints; use thermocouples for higher temperatures.
-- Staged thresholds are not a tuned commercial control algorithm.
-- A hobby servo and software door check do not constitute a personnel-safety interlock.
-- The L298N is inefficient by modern standards; validate current, heat dissipation, and motor starting current.
-- Wi-Fi UDP telemetry is best-effort and monitoring-only.
+Never connect real heaters, and never heat a DS18B20 above 125 °C.
 
-## Project files
+## Limits of this prototype
 
-- [`CODE/BakeryOvenController.ino`](CODE/BakeryOvenController.ino) — integrated ESP32 firmware.
-- [`dashboard app/`](dashboard%20app/README.md) — web dashboard.
-- [`tests/`](tests) — automatic check that the sketch and the dashboard match.
-- [`ARDUINO_LIBRARIES.md`](DOCS/ARDUINO_LIBRARIES.md) / [العربية](DOCS/ARDUINO_LIBRARIES.ar.md) — libraries to install in the Arduino IDE.
-- [`CODE_GUIDE.md`](DOCS/Architecturer/CODE_GUIDE.md) — how the sketch works.
-- [`Design_Report.md`](DOCS/Architecturer/Design_Report.md) — editable detailed report.
-- [`Design_Report.docx`](DOCS/Architecturer/Design_Report.docx) — formatted report document.
-- [`COMPONENTS.md`](DOCS/Architecturer/COMPONENTS.md) — bill of materials.
-- [`System_Architecture.svg`](DOCS/Architecturer/System_Architecture.svg) / [`System_Architecture.png`](DOCS/Architecturer/System_Architecture.png) — architecture diagrams.
+- **110 °C at most.** DS18B20 probes are only rated to 125 °C, and most bread needs more. For a hotter oven, use K-type thermocouples with MAX6675 or MAX31855 modules and adapt the sketch.
+- The heating steps are simple examples, not a tuned commercial controller.
+- The servo and the door check in software do not protect people.
+- The L298N wastes power as heat. Check that it can handle your fan.
+- Wi-Fi messages can get lost, and they are not encrypted.
+- The board has Wi-Fi, not an Ethernet socket. Wired Ethernet needs an extra module such as the W5500.
+
+## All documents
+
+| Document | What is in it |
+|---|---|
+| [Dashboard guide](dashboard%20app/README.md) | Run it, use it, connect the real oven, fix problems |
+| [Arduino library guide](DOCS/ARDUINO_LIBRARIES.md) ([بالعربية](DOCS/ARDUINO_LIBRARIES.ar.md)) | What to install in the Arduino IDE, and common errors |
+| [Code guide](DOCS/Architecturer/CODE_GUIDE.md) | How the sketch works, and the Wi-Fi message |
+| [Design report](DOCS/Architecturer/Design_Report.md) ([Word](DOCS/Architecturer/Design_Report.docx)) | The full project report |
+| [Components](DOCS/Architecturer/COMPONENTS.md) | Parts list |
+| [Diagram](DOCS/Architecturer/System_Architecture.svg) | System architecture, as an SVG |
+
+| Folder | What is in it |
+|---|---|
+| [`CODE/`](CODE) | The ESP32 sketch |
+| [`dashboard app/`](dashboard%20app) | The dashboard |
+| [`DOCS/`](DOCS) | Documents, pictures and photos of the parts |
+| [`tests/`](tests) | The automatic check |

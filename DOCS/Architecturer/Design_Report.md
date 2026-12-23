@@ -2,7 +2,7 @@
 
 **CIE 239 embedded-systems project**  
 **Platform:** ESP32-WROOM-32 DevKit  
-**Prototype:** keypad entry, three-point temperature sampling, staged heater LEDs, reversible 12 V fan, door-lock demonstration, LCD, buzzer and Wi-Fi telemetry.
+**Prototype:** keypad entry, three-point temperature sampling, staged heater LEDs, reversible 12 V fan, door-lock demonstration, LCD, buzzer, Wi-Fi telemetry and a web dashboard.
 
 > **Important sensor limitation:** The supplied bill of materials specifies DS18B20 sensors. These are rated only up to **+125 °C**. The included sketch therefore limits the setpoint to 110 °C and faults at 120 °C. Many bakery recipes require temperatures above this range. For a real bakery oven or a setpoint above 110 °C, use three K-type thermocouples with MAX6675/MAX31855 interfaces and adapt the firmware. Do not expose DS18B20 probes to temperatures beyond their rating.
 
@@ -12,7 +12,7 @@
 
 The operator enters a target temperature and baking duration with the 4×4 keypad. Three DS18B20 sensors sample inlet, center, and upper/exhaust air at one-second intervals. The controller uses the average temperature for staged heating and the hottest probe to detect local overheating. One, two, or three LEDs represent the heater stages. The fan runs forward during preheating/baking and reverses when cooling or post-bake ventilation is required.
 
-When baking completes, heaters switch off and the fan reverses. The door stays locked for at least 60 seconds and until all three probes are at or below 45 °C. A buzzer beeping once per second indicates completion. Wi-Fi telemetry sends JSON status datagrams to a configured supervisory controller.
+When baking completes, heaters switch off and the fan reverses. The door stays locked for at least 60 seconds and until all three probes are at or below 45 °C. A buzzer beeping once per second indicates completion. Wi-Fi telemetry sends JSON status messages to the dashboard app, which shows the oven in a web browser.
 
 ## 2. Component list (adapted from supplied image)
 
@@ -63,7 +63,7 @@ When baking completes, heaters switch off and the fan reverses. The door stays l
 
 ![System architecture](System_Architecture.svg)
 
-Signal path: the three DS18B20s share the OneWire bus; the keypad provides user input; the LCD displays status; the reed switch reports door state; the ESP32 drives LED indicators, L298N direction inputs, a servo signal, and buzzer transistor. Wi-Fi UDP carries read-only supervisory telemetry. High-power and safety functions in a real oven require additional isolated and independently protected hardware.
+Signal path: the three DS18B20s share the OneWire bus; the keypad provides user input; the LCD displays status; the reed switch reports door state; the ESP32 drives LED indicators, L298N direction inputs, a servo signal, and buzzer transistor. Wi-Fi UDP carries read-only telemetry to the dashboard app. High-power and safety functions in a real oven require additional isolated and independently protected hardware.
 
 ## 5. Control logic
 
@@ -115,15 +115,32 @@ The `BakeryOvenController.ino` firmware contains the following commented functio
 
 ## 7. Wi-Fi telemetry bonus
 
-The supplied ESP32 board provides Wi-Fi, not wired Ethernet. The project sends read-only UDP JSON telemetry to a configurable supervisory IP at destination port **5005** (local UDP port 5006). Set `WIFI_SSID`, `WIFI_PASSWORD`, and `supervisorIp` in the sketch. Example:
+The supplied ESP32 board provides Wi-Fi, not wired Ethernet. The project sends read-only UDP JSON telemetry to the computer that runs the dashboard, at destination port **5005** (local UDP port 5006). Set `WIFI_SSID`, `WIFI_PASSWORD`, and `supervisorIp` in the sketch. Example:
 
 ```json
 {"state":"BAKE","sensors_valid":true,"t1_c":88.4,"t2_c":89.1,"t3_c":89.7,"avg_c":89.1,"setpoint_c":90,"minutes":10,"remaining_s":412,"heaters_on":0,"fan":"forward","door_closed":true,"locked":true,"buzzer":false,"fault":"","lcd1":"M:BAKE H:0      ","lcd2":"Bake left:6 min "}
 ```
 
-If the assignment specifically requires **Ethernet cable**, add a compatible SPI Ethernet module (for example W5500) or use an ESP32 board with Ethernet; that hardware is not in the supplied list. UDP does not guarantee delivery, so the supervisory controller should mark data stale if updates stop. Telemetry is monitoring-only in this firmware; it does not accept remote setpoint commands.
+If the assignment specifically requires **Ethernet cable**, add a compatible SPI Ethernet module (for example W5500) or use an ESP32 board with Ethernet; that hardware is not in the supplied list. UDP does not guarantee delivery, so the dashboard reports a lost connection if updates stop. Telemetry is monitoring-only in this firmware; it does not accept remote setpoint commands.
 
-## 8. Validation plan
+## 8. Dashboard app
+
+The dashboard app is a Python (Flask) program that shows the oven in a web browser. It uses only HTML and CSS in the browser, in English or Arabic, with a light or dark theme. It has two modes:
+
+- **Virtual oven:** a simulated oven that follows the same logic as the ESP32 sketch, with a live 16×2 LCD and a working 4×4 keypad. The user can open the door, unplug a probe, add heat or restart the board. This tests the control logic without hardware. Heating speed is an estimate, not a measurement.
+- **Real oven:** receives the Wi-Fi telemetry of section 7 and shows the same LCD text, the probes, heaters, fan, door, buzzer and fault reason. It marks the connection as lost after 5 seconds without a message. It is monitoring-only and cannot control the oven.
+
+![Virtual oven during preheat](../images/dashboard-light.png)
+
+Both modes draw a temperature chart, which can be downloaded as a CSV file for Excel.
+
+To run it, open the `dashboard app` folder, run `pip install -r requirements.txt` and `python app.py`, and open `http://localhost:8000`. The **Real oven** page shows the address to write in `supervisorIp`.
+
+The app reads the temperature and time limits from the sketch when it starts. An automatic test (`tests/test_sync.py`) runs the sketch and the dashboard logic side by side and compares every step. GitHub repeats it after every push and also compiles the sketch for the ESP32. The sketch has not been tested on a real board yet.
+
+Full guide: [`dashboard app/README.md`](../../dashboard%20app/README.md).
+
+## 9. Validation plan
 
 1. Test using the low-voltage prototype only. Verify heater LEDs, fan driver inputs, buzzer transistor and servo signal default safe at reset.
 2. Read all three sensors in room air; label probe indices. Disconnect one probe and confirm a sensor fault and heater-off behavior within about 4 seconds.
@@ -132,9 +149,10 @@ If the assignment specifically requires **Ethernet cable**, add a compatible SPI
 5. Open the reed switch during preheat/baking and check that the next control pass shuts off heater LEDs and latches a fault.
 6. Run a short test cycle. Confirm mandatory reverse ventilation for at least 60 seconds and that the servo unlock is not commanded until all readings are ≤45 °C.
 7. Verify buzzer completion signal and `#` acknowledgement.
-8. Listen at the configured Wi-Fi receiver and validate JSON, including the `sensors_valid` flag.
+8. In the dashboard's virtual oven, run a cycle, open the door, unplug a probe and restart the board while hot. Confirm the expected fault or ventilation each time.
+9. Open the dashboard's **Real oven** page. Confirm that it matches the physical LCD, and that it reports a lost connection when the ESP32 is switched off.
 
-## 9. Limitations and real-oven recommendations
+## 10. Limitations and real-oven recommendations
 
 - DS18B20 temperature limit is incompatible with many normal bakery setpoints. Upgrade to thermocouples for real baking temperatures.
 - A 12 V DC fan must be a motor type suitable for reversing. Check the L298N current rating, cooling, voltage drop, and fan starting current; a modern MOSFET H-bridge may be more suitable.
@@ -142,9 +160,13 @@ If the assignment specifically requires **Ethernet cable**, add a compatible SPI
 - The ESP32 sketch cannot replace hardwired safety circuits. A real oven requires an independent high-limit thermostat, fuse/contactors, hardwired door cut-off and isolated power stage.
 - Wi-Fi UDP is best-effort, unauthenticated telemetry. Use an approved network, avoid public exposure, and treat loss of communication as a monitoring fault.
 
-## 10. Files delivered
+## 11. Files delivered
 
 - `BakeryOvenController.ino` — ESP32 firmware aligned with supplied component list.
 - `System_Architecture.svg` / `.png` — architecture diagram.
 - `Design_Report.docx` — formatted report.
-- `README.md` — wiring, library setup and test checklist.
+- `README.md` — overview, wiring, setup and test checklist.
+- `dashboard app/` — dashboard program with its own guide.
+- `ARDUINO_LIBRARIES.md` / `.ar.md` — Arduino IDE setup in English and Arabic.
+- `CODE_GUIDE.md` — explanation of the sketch and the Wi-Fi message.
+- `tests/` — automatic check that the sketch and the dashboard behave the same.

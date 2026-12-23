@@ -29,3 +29,5 @@ project: SW252 Project
 | 18 | Capacitor 470 µF / 16 V | 1 | Servo power stabilization |
 | 19 | Fuse 2 A + holder | 1 | Protect the 12 V input |
 | 20 | Jumper wires, headers, terminal block, perfboard | — | Connections |
+
+The [dashboard app](../../dashboard%20app/README.md) needs no extra parts, only a computer with Python 3.9 or newer.
