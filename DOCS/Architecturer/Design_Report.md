@@ -12,7 +12,7 @@
 
 The operator enters a target temperature and baking duration with the 4×4 keypad. Three DS18B20 sensors sample inlet, center, and upper/exhaust air at one-second intervals. The controller uses the average temperature for staged heating and the hottest probe to detect local overheating. One, two, or three LEDs represent the heater stages. The fan runs forward during preheating/baking and reverses when cooling or post-bake ventilation is required.
 
-When baking completes, heaters switch off and the fan reverses. The door stays locked for at least 60 seconds and until all three probes are at or below 45 °C. A repeating buzzer indicates completion. Wi-Fi telemetry sends JSON status datagrams to a configured supervisory controller.
+When baking completes, heaters switch off and the fan reverses. The door stays locked for at least 60 seconds and until all three probes are at or below 45 °C. A buzzer beeping once per second indicates completion. Wi-Fi telemetry sends JSON status datagrams to a configured supervisory controller.
 
 ## 2. Component list (adapted from supplied image)
 
@@ -71,7 +71,7 @@ Signal path: the three DS18B20s share the OneWire bus; the keypad provides user 
 
 | State | Operation | Transition |
 |---|---|---|
-| `IDLE` | Outputs off, servo unlocked; show entry or temperature pages. If rebooted with a closed oven above 45 °C, automatically lock and enter `VENT` | Valid settings, closed door, valid sensors → `PREHEAT` |
+| `IDLE` | Outputs off, servo unlocked; show entry or temperature pages. After a reboot, a closed door stays locked until the first temperature reading; above 45 °C, enter `VENT` | Valid settings, closed door, valid sensors → `PREHEAT` |
 | `PREHEAT` | Servo locks; fan forward; heaters staged by temperature deficit | Average ≥ setpoint −2 °C → `BAKE` |
 | `BAKE` | Maintain temperature; count down configured bake time | Timer expires → `VENT`; excess heat → `RECOVERY` |
 | `RECOVERY` | Heaters off; reverse fan; pause bake timer | Average ≤ setpoint +2 °C and hottest ≤ setpoint +5 °C → resume prior state |
@@ -85,16 +85,17 @@ At each one-second control pass, calculate `error = setpoint − average_tempera
 
 - Error ≥25 °C: 3 LED stages.
 - Error 15–24.9 °C: 2 LED stages.
-- Error 5–14.9 °C: 1 LED stage.
-- Error <5 °C: no heater stage.
+- Error above 2 °C and below 15 °C: 1 LED stage. It stays on until baking can start.
+- Error 2 °C or less: no heater stage.
 
-Enter cooling recovery if the hottest sensor reaches setpoint +8 °C or the average reaches setpoint +5 °C. Turn all heater outputs off and reverse the fan. An absolute reading at or above 120 °C enters a fault. DS18B20 readings are accepted only within their specified measurement range. These simple thresholds are for demonstrating logic; they are not a tuned commercial oven controller.
+Enter cooling recovery if the hottest sensor reaches setpoint +8 °C or the average reaches setpoint +5 °C. Turn all heater outputs off and reverse the fan. An absolute reading at or above 120 °C enters a fault. Preheat longer than 30 minutes faults with “Preheat too slow”. DS18B20 readings are accepted only within their specified measurement range. One or two bad readings in a row keep the last good value; the third causes a fault. A sudden reading of exactly 85 °C, the DS18B20 value after losing power, counts as bad. After a finished ventilation, a new one starts only above 50 °C, so stored heat does not restart it. These simple thresholds are for demonstrating logic; they are not a tuned commercial oven controller.
 
 ### Operator entry
 
 - Press `A` to select and clear the target field; enter integer °C.
 - Press `B` to select and clear the duration field; enter whole minutes.
 - `*` clears the selected field; `#` validates and starts.
+- `D` stops a running cycle: heaters turn off at once and ventilation runs before the door unlocks.
 - Defaults are 90 °C and 10 minutes if neither entry is edited.
 - In this DS18B20 configuration, accepted target range is 50–110 °C and bake duration is 1–240 minutes.
 - Timer begins on entry to `BAKE` after preheat and pauses while in `RECOVERY`.
@@ -106,18 +107,18 @@ The `BakeryOvenController.ino` firmware contains the following commented functio
 1. **Configuration:** ESP32 pins, keypad, OneWire/DallasTemperature, LCD, servo, Wi-Fi and UDP settings.
 2. **Outputs/state helpers:** `allHeatersOff`, `setHeaterLevel`, `setFan`, `lockDoor`, `setState` and `enterFault`. Fan reversal uses a 500 ms break-before-make interval.
 3. **Temperature acquisition:** `readTemperatures` reads three enumerated DS18B20 devices, validates readings, and calculates average/hottest values.
-4. **Keypad operation:** `handleKeypad` edits settings, validates start, acknowledges completion and resets a safe fault.
+4. **Keypad operation:** `handleKeypad` edits settings, validates start, stops a running cycle, acknowledges completion and resets a safe fault.
 5. **Cycle state machine:** `controlCycle` implements preheat, timed bake, over-temperature recovery, mandatory ventilation and door/sensor interlocks.
-6. **Display:** `updateDisplay` rotates through configuration, average/setpoint, individual probe readings and remaining time on the 16×2 LCD.
-7. **Telemetry:** `sendTelemetry` sends UDP JSON every two seconds when Wi-Fi is connected. `sensors_valid` must be checked before interpreting the temperature fields.
-8. **Alarm and setup:** `updateBuzzer`, `setup`, and `loop` initialize peripherals and schedule user input/control/display/telemetry.
+6. **Display:** `updateDisplay` rotates through configuration, average/setpoint, individual probe readings and remaining time on the 16×2 LCD. The settings stay visible for 10 seconds after a key press, and the fault reason stays visible until reset.
+7. **Telemetry:** `sendTelemetry` sends UDP JSON twice per second when Wi-Fi is connected, including the two LCD lines for the dashboard. `sensors_valid` must be checked before interpreting the temperature fields.
+8. **Alarm and setup:** `updateBuzzer`, `setup`, and `loop` initialize peripherals and schedule user input/control/display/telemetry. Wi-Fi connects in the background, so control starts without waiting for it.
 
 ## 7. Wi-Fi telemetry bonus
 
 The supplied ESP32 board provides Wi-Fi, not wired Ethernet. The project sends read-only UDP JSON telemetry to a configurable supervisory IP at destination port **5005** (local UDP port 5006). Set `WIFI_SSID`, `WIFI_PASSWORD`, and `supervisorIp` in the sketch. Example:
 
 ```json
-{"state":"BAKE","sensors_valid":true,"t1_c":88.4,"t2_c":89.1,"t3_c":89.7,"avg_c":89.1,"setpoint_c":90,"remaining_s":412,"heaters_on":1,"fan":"forward","door_closed":true}
+{"state":"BAKE","sensors_valid":true,"t1_c":88.4,"t2_c":89.1,"t3_c":89.7,"avg_c":89.1,"setpoint_c":90,"minutes":10,"remaining_s":412,"heaters_on":0,"fan":"forward","door_closed":true,"locked":true,"buzzer":false,"fault":"","lcd1":"M:BAKE H:0      ","lcd2":"Bake left:6 min "}
 ```
 
 If the assignment specifically requires **Ethernet cable**, add a compatible SPI Ethernet module (for example W5500) or use an ESP32 board with Ethernet; that hardware is not in the supplied list. UDP does not guarantee delivery, so the supervisory controller should mark data stale if updates stop. Telemetry is monitoring-only in this firmware; it does not accept remote setpoint commands.
@@ -125,7 +126,7 @@ If the assignment specifically requires **Ethernet cable**, add a compatible SPI
 ## 8. Validation plan
 
 1. Test using the low-voltage prototype only. Verify heater LEDs, fan driver inputs, buzzer transistor and servo signal default safe at reset.
-2. Read all three sensors in room air; label probe indices. Disconnect one probe and confirm a sensor fault and heater-off behavior.
+2. Read all three sensors in room air; label probe indices. Disconnect one probe and confirm a sensor fault and heater-off behavior within about 4 seconds.
 3. Confirm keypad entry, validation limits, and closed-door start requirement.
 4. Use a safe temperature simulator or controlled warm-air source to check heating stages and recovery/fan reversal. Do not heat a DS18B20 above its rating.
 5. Open the reed switch during preheat/baking and check that the next control pass shuts off heater LEDs and latches a fault.

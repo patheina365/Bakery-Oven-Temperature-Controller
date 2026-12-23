@@ -15,6 +15,7 @@ A low-cost embedded-systems prototype for monitoring three oven-air locations, s
 - [Hardware](#hardware)
 - [Pin map](#pin-map)
 - [Software setup](#software-setup)
+- [Dashboard](#dashboard)
 - [Operator procedure](#operator-procedure)
 - [Control sequence](#control-sequence)
 - [Wi-Fi telemetry](#wi-fi-telemetry)
@@ -32,10 +33,11 @@ A low-cost embedded-systems prototype for monitoring three oven-air locations, s
 - LCD status display, door reed switch, servo latch demonstration, and audible warning.
 - Mandatory post-bake ventilation: at least 60 seconds and until every probe is at or below 45 °C.
 - Wi-Fi UDP JSON monitoring to a configurable supervisor IP.
+- [Dashboard](dashboard%20app/README.md) in English and Arabic, light and dark, with a virtual oven and a live copy of the real LCD.
 
 ## System architecture
 
-![System architecture](System_Architecture.png)
+![System architecture](DOCS/Architecturer/System_Architecture.png)
 
 ```mermaid
 flowchart LR
@@ -52,7 +54,7 @@ flowchart LR
 
 ## Hardware
 
-See [`COMPONENTS.md`](COMPONENTS.md) for the full bill of materials. The supply arrangement is intended for a low-voltage bench prototype:
+See [`COMPONENTS.md`](DOCS/Architecturer/COMPONENTS.md) for the full bill of materials. The supply arrangement is intended for a low-voltage bench prototype:
 
 - 12 V adapter powers the fan driver and the buck-converter input.
 - Adjust the buck output to **5.0 V before connecting loads**. Use it for the servo/peripherals and, if supported by the exact DevKit, its 5 V/VIN input.
@@ -81,23 +83,37 @@ See [`COMPONENTS.md`](COMPONENTS.md) for the full bill of materials. The supply 
 
 1. Install Arduino IDE and the ESP32 board support package.
 2. Select an ESP32 DevKit / ESP32-WROOM-32 board.
-3. Install compatible libraries: `Keypad`, `OneWire`, `DallasTemperature`, `LiquidCrystal_I2C` (with `init()` API), and `ESP32Servo`.
-4. Open [`BakeryOvenController.ino`](BakeryOvenController.ino).
+3. Install the five libraries: `Keypad`, `OneWire`, `DallasTemperature`, `LiquidCrystal I2C`, and `ESP32Servo`. Exact names, versions and common errors: [Arduino library guide](DOCS/ARDUINO_LIBRARIES.md) ([العربية](DOCS/ARDUINO_LIBRARIES.ar.md)).
+4. Open [`BakeryOvenController.ino`](CODE/BakeryOvenController.ino).
 5. Set `WIFI_SSID`, `WIFI_PASSWORD`, and `supervisorIp` near the top of the sketch.
 6. Verify wiring and sensor limits; compile and upload to the ESP32.
+
+## Dashboard
+
+```
+cd "dashboard app"
+pip install -r requirements.txt
+python app.py
+```
+
+Open <http://localhost:8000>. **Virtual oven** works without hardware. **Real oven** shows the ESP32 over Wi-Fi. The dashboard reads its limits from the sketch, so a limit is changed in one place only. See [its README](dashboard%20app/README.md).
 
 ## Operator procedure
 
 - In `IDLE`, press `A` to select and clear the temperature field; enter an integer in °C.
 - Press `B` to select and clear the duration field; enter whole minutes.
 - `*` clears the selected field; `#` validates and starts the cycle.
+- The LCD keeps showing the settings for 10 seconds after each key press.
+- `D` stops a running cycle: heaters turn off at once, then the normal ventilation runs before the door unlocks.
 - Defaults are 90 °C and 10 minutes when neither field is edited.
 - Allowed setpoint: 50–110 °C. Allowed duration: 1–240 minutes.
 - The door must be closed and all sensors must be valid before starting.
 - The bake timer starts after preheat reaches the target band and pauses during over-temperature recovery.
 - After timer expiry, heaters turn off and the fan reverses. The door remains locked for at least 60 seconds and until all probes are at or below 45 °C.
 - The buzzer signals completion. Press `#` to acknowledge and return to idle.
-- After a reset, if the door is closed and the oven is above 45 °C, the firmware enters a ventilation cycle rather than returning directly to ready.
+- After a reset, a closed door is held locked until the first temperature reading (about one second). If the oven is above 45 °C, the firmware then enters a ventilation cycle rather than returning directly to ready. Wi-Fi connects in the background and never delays this.
+- After a finished ventilation, stored heat may lift the oven slightly. A new ventilation starts only above 50 °C.
+- One or two bad readings in a row from a probe are ignored and the last good value is kept. The third causes a `DS18B20 error` fault. A sudden reading of exactly 85 °C, which a DS18B20 gives after losing power, counts as bad.
 
 ## Control sequence
 
@@ -109,26 +125,33 @@ See [`COMPONENTS.md`](COMPONENTS.md) for the full bill of materials. The supply 
 | `RECOVERY` | Heaters off; fan reversed; timer pauses until temperature returns to the recovery band. |
 | `VENT` | Heaters off; fan reversed; door remains locked until minimum vent time and safe-temperature conditions are met. |
 | `COMPLETE` | Door unlocks and buzzer repeats until acknowledged. |
-| `FAULT` | Heater LEDs off; sensor/door/absolute-temperature fault is latched until safe reset conditions are met. |
+| `FAULT` | Heater LEDs off; sensor/door/absolute-temperature/slow-preheat fault is latched, and its reason stays on the LCD, until safe reset conditions are met. |
 
-Heating stages are illustrative: error ≥25 °C → 3 LEDs; 15–24.9 °C → 2; 5–14.9 °C → 1; below 5 °C → 0. Over-temperature recovery begins when the hottest reading reaches setpoint +8 °C or the average reaches setpoint +5 °C. The absolute software fault threshold is 120 °C.
+Heating stages are illustrative: error ≥25 °C → 3 LEDs; 15–24.9 °C → 2; above 2 °C → 1; 2 °C or less → 0. One stage stays on until the bake-start band (setpoint −2 °C) is reached, so preheat cannot stop short of it. If preheat takes longer than 30 minutes, the controller faults with `Preheat too slow`. Over-temperature recovery begins when the hottest reading reaches setpoint +8 °C or the average reaches setpoint +5 °C. The absolute software fault threshold is 120 °C.
 
 ## Wi-Fi telemetry
 
-The ESP32 sends read-only UDP JSON to the configured supervisor on port **5005** every two seconds while connected. The local UDP port is 5006. The payload reports state, sensor validity, temperatures, setpoint, remaining seconds, heater stage, fan direction, and door status.
+The ESP32 sends read-only UDP JSON to the configured supervisor on port **5005** twice per second while connected. The local UDP port is 5006. The payload reports state, sensor validity, temperatures, setpoint, set minutes, remaining seconds, heater stage, fan direction, door and latch status, buzzer, the fault reason (empty when there is no fault), and the two lines on the LCD.
 
 The supplied board provides **Wi-Fi, not wired Ethernet**. If a course requirement explicitly demands an Ethernet cable, add a compatible Ethernet module or use an Ethernet-capable ESP32 board. UDP does not guarantee delivery; the receiver should mark data stale if updates stop. The firmware does not accept remote setpoint commands.
+
+## Automatic checks
+
+After every push, GitHub compiles the sketch for the ESP32 and runs `tests/test_sync.py`, which checks that the sketch and the dashboard behave the same. Results are on the [Actions page](https://github.com/movdy2/Bakery-Oven-Temperature-Controller/actions).
+
+If you change `CODE/BakeryOvenController.ino`, copy it to `DOCS/` too, or the check fails.
 
 ## Test plan
 
 1. Verify low-voltage wiring and buck output before connecting the ESP32 or servo.
 2. Test LCD, keypad, and all three sensors at room temperature; label sensor indices.
-3. Disconnect one sensor and confirm the fault response and heater LEDs off.
+3. Disconnect one sensor and confirm the fault response and heater LEDs off within about 4 seconds.
 4. Verify door-closed start requirement and door-open fault behavior.
 5. Use LEDs to test heater staging; use a safe temperature simulator or controlled warm-air source for recovery tests.
 6. Run a short cycle and confirm the 60-second minimum ventilation and ≤45 °C unlock condition.
-7. Check buzzer acknowledgement and Wi-Fi JSON reception.
-8. Do not connect actual heater elements or test above the DS18B20 rated limit.
+7. Check that the buzzer beeps once per second, that `#` acknowledges it, and Wi-Fi JSON reception.
+8. Restart the board with a warm oven (above 45 °C) and confirm the door stays locked and ventilation starts.
+9. Do not connect actual heater elements or test above the DS18B20 rated limit.
 
 ## Known limitations
 
@@ -140,8 +163,12 @@ The supplied board provides **Wi-Fi, not wired Ethernet**. If a course requireme
 
 ## Project files
 
-- [`BakeryOvenController.ino`](BakeryOvenController.ino) — integrated ESP32 firmware.
-- [`Design_Report.md`](Design_Report.md) — editable detailed report.
-- [`Design_Report.docx`](Design_Report.docx) — formatted report document.
-- [`COMPONENTS.md`](COMPONENTS.md) — bill of materials.
-- [`System_Architecture.svg`](System_Architecture.svg) / [`System_Architecture.png`](System_Architecture.png) — architecture diagrams.
+- [`CODE/BakeryOvenController.ino`](CODE/BakeryOvenController.ino) — integrated ESP32 firmware.
+- [`dashboard app/`](dashboard%20app/README.md) — web dashboard.
+- [`tests/`](tests) — automatic check that the sketch and the dashboard match.
+- [`ARDUINO_LIBRARIES.md`](DOCS/ARDUINO_LIBRARIES.md) / [العربية](DOCS/ARDUINO_LIBRARIES.ar.md) — libraries to install in the Arduino IDE.
+- [`CODE_GUIDE.md`](DOCS/Architecturer/CODE_GUIDE.md) — how the sketch works.
+- [`Design_Report.md`](DOCS/Architecturer/Design_Report.md) — editable detailed report.
+- [`Design_Report.docx`](DOCS/Architecturer/Design_Report.docx) — formatted report document.
+- [`COMPONENTS.md`](DOCS/Architecturer/COMPONENTS.md) — bill of materials.
+- [`System_Architecture.svg`](DOCS/Architecturer/System_Architecture.svg) / [`System_Architecture.png`](DOCS/Architecturer/System_Architecture.png) — architecture diagrams.

@@ -56,7 +56,28 @@ Keypad keypad = Keypad(makeKeymap(keymap), rowPins, colPins, ROWS, COLS);
 
 OneWire oneWire(ONEWIRE_PIN);
 DallasTemperature sensors(&oneWire);
-LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+// The LCD, plus a copy of the text on it. The copy is sent to the dashboard, so
+// the screen on the computer is always the same as the real one.
+class OvenLcd : public LiquidCrystal_I2C {
+public:
+  using LiquidCrystal_I2C::LiquidCrystal_I2C;
+  char text[2][17] = {"", ""};
+  void clear() {
+    LiquidCrystal_I2C::clear();
+    for (uint8_t r=0; r<2; r++) { memset(text[r], ' ', 16); text[r][16] = '\0'; }
+    col = row = 0;
+  }
+  void setCursor(uint8_t c, uint8_t r) { LiquidCrystal_I2C::setCursor(c, r); col = c; row = r; }
+  size_t write(uint8_t ch) override {
+    if (row < 2 && col < 16) text[row][col] = (char)ch;
+    col++;
+    return LiquidCrystal_I2C::write(ch);
+  }
+private:
+  uint8_t col = 0, row = 0;
+};
+OvenLcd lcd(0x27, 16, 2);
 Servo doorServo;
 WiFiUDP udp;
 
@@ -68,35 +89,57 @@ const uint16_t supervisorPort = 5005;
 const uint16_t localUdpPort = 5006;
 
 // ---------- Calibration / process limits ----------
+// The dashboard reads these numbers from this file when it starts. Change one
+// here, upload, restart the dashboard, and both use the same value.
 const float MIN_SETPOINT_C = 50.0;
 const float MAX_SETPOINT_C = 110.0; // DS18B20 margin below its +125 C rated maximum
+const uint16_t MAX_MINUTES = 240;
 const float ABSOLUTE_LIMIT_C = 120.0;
 const float DOOR_SAFE_C = 45.0;
+const float REVENT_C = 50.0;        // leftover heat allowed after a finished ventilation
+const uint8_t MAX_BAD_READS = 3;    // bad readings in a row before a probe counts as failed
 const uint32_t SAMPLE_MS = 1000;
 const uint32_t DISPLAY_MS = 500;
-const uint32_t TELEMETRY_MS = 2000;
+const uint32_t TELEMETRY_MS = 500;  // as often as the LCD changes
 const uint32_t VENT_MIN_MS = 60000;
+const uint32_t PREHEAT_MAX_MS = 30UL * 60000UL; // fault if the oven cannot get hot enough
+const uint32_t EDIT_HOLD_MS = 10000;            // keep the settings on the LCD after a key press
+const uint32_t MESSAGE_MS = 1000;               // how long "Invalid settings" etc. stay on the LCD
+const float BAKE_START_BAND_C = 2.0;            // baking starts this close to the setpoint
+const float HEAT_2_C = 15.0;                    // this far below the setpoint: 2 heaters
+const float HEAT_3_C = 25.0;                    // this far below the setpoint: 3 heaters
+const float COOL_PROBE_C = 8.0;                 // cool down when one probe is this far above the setpoint,
+const float COOL_AVERAGE_C = 5.0;               // or when the average is this far above it
+const float RESUME_PROBE_C = 5.0;               // go on when every probe is this close again,
+const float RESUME_AVERAGE_C = 2.0;             // and the average is this close
 const uint32_t FAN_DEADTIME_MS = 500;
 const int SERVO_UNLOCK_DEG = 15;    // calibrate for the physical demonstrator latch
 const int SERVO_LOCK_DEG = 95;
 
 // ---------- State machine ----------
-enum State { IDLE, PREHEAT, BAKE, RECOVERY, VENT, COMPLETE, FAULT };
-State state = IDLE;
-State resumeAfterRecovery = PREHEAT;
+// "enum class" is needed: the Keypad library already uses the plain name IDLE.
+enum class State { IDLE, PREHEAT, BAKE, RECOVERY, VENT, COMPLETE, FAULT };
+State state = State::IDLE;
+State resumeAfterRecovery = State::PREHEAT;
 const char* stateName(State s) {
   switch (s) {
-    case IDLE: return "IDLE"; case PREHEAT: return "PREHEAT";
-    case BAKE: return "BAKE"; case RECOVERY: return "COOLING";
-    case VENT: return "VENT"; case COMPLETE: return "DONE";
+    case State::IDLE: return "IDLE"; case State::PREHEAT: return "PREHEAT";
+    case State::BAKE: return "BAKE"; case State::RECOVERY: return "COOLING";
+    case State::VENT: return "VENT"; case State::COMPLETE: return "DONE";
     default: return "FAULT";
   }
 }
 
 float tempC[3] = {NAN, NAN, NAN};
 float averageC = NAN, hottestC = NAN;
+uint8_t badReads[3] = {0, 0, 0};
 bool sensorsValid = false;
+bool probeFailed = false;
+bool justVented = false;            // a ventilation has finished since the last start
+bool udpStarted = false;
 bool doorClosed = false;
+bool doorLocked = false;            // last position sent to the latch servo
+bool messageOnLcd = false;
 bool fanForward = false, fanReverse = false;
 bool fanRequestedForward = false, fanRequestedReverse = false;
 bool alarmEnabled = false;
@@ -105,8 +148,10 @@ uint16_t setpointC = 90;
 uint16_t durationMin = 10;
 uint32_t bakeRemainingMs = 0;
 uint32_t lastSampleMs = 0, lastDisplayMs = 0, lastTelemetryMs = 0;
-uint32_t lastAlarmMs = 0, stateStartedMs = 0, lastFanChangeMs = 0;
+uint32_t stateStartedMs = 0, lastFanChangeMs = 0;
 uint32_t lastBakeTickMs = 0;
+uint32_t lastKeyMs = 0, messageStartedMs = 0;
+const char* faultMessage = "";
 uint8_t editField = 0; // 0=setpoint, 1=duration
 uint8_t displayPage = 0;
 char setpointText[5] = "90";
@@ -150,72 +195,106 @@ void setHeaterLevel(uint8_t count) {
 }
 
 void lockDoor(bool locked) {
+  doorLocked = locked;
   doorServo.write(locked ? SERVO_LOCK_DEG : SERVO_UNLOCK_DEG);
 }
 
 void setState(State next) {
   state = next;
   stateStartedMs = millis();
-  if (next == BAKE) lastBakeTickMs = stateStartedMs;
+  if (next == State::BAKE) lastBakeTickMs = stateStartedMs;
 }
 
 void enterFault(const char* message) {
   allHeatersOff();
   setFan(false, false);
   alarmEnabled = true;
-  setState(FAULT);
-  lcd.clear(); lcd.setCursor(0,0); lcd.print("SAFETY FAULT");
-  lcd.setCursor(0,1); lcd.print(message);
+  faultMessage = message; // updateDisplay() shows it until the fault is reset
+  setState(State::FAULT);
+  lcd.clear(); lcd.setCursor(0,0); lcd.print(message);
 }
 
 // DS18B20 index order follows OneWire enumeration. During commissioning, use
 // a thermometer/Serial scan to confirm which enumerated probe is at each point.
+bool isBadReading(uint8_t i, float t) {
+  if (t == DEVICE_DISCONNECTED_C || isnan(t) || t < -50.0 || t > 125.0) return true;
+  // A DS18B20 reports exactly 85 C after losing power. Believe it only if the
+  // last good reading was close to 85 C (with no last reading this is also bad).
+  return t == 85.0 && !(fabs(tempC[i] - 85.0) <= 3.0);
+}
+
+// One or two bad readings in a row keep the last good value, so a short glitch
+// does not end a bake. The third one marks the probe as failed.
 bool readTemperatures() {
-  sensorsValid = false;
+  sensorsValid = true;
+  probeFailed = false;
   for (uint8_t i=0; i<3; i++) {
-    tempC[i] = sensors.getTempCByIndex(i);
-    if (tempC[i] == DEVICE_DISCONNECTED_C || isnan(tempC[i]) ||
-        tempC[i] < -50.0 || tempC[i] > 125.0) return false;
+    float t = sensors.getTempCByIndex(i);
+    if (!isBadReading(i, t)) { tempC[i] = t; badReads[i] = 0; }
+    else if (badReads[i] < MAX_BAD_READS) badReads[i]++;
+    if (badReads[i] >= MAX_BAD_READS) { tempC[i] = NAN; probeFailed = true; }
+    if (isnan(tempC[i])) sensorsValid = false;
   }
+  if (!sensorsValid) return false;
   averageC = (tempC[0] + tempC[1] + tempC[2]) / 3.0;
   hottestC = max(tempC[0], max(tempC[1], tempC[2]));
-  sensorsValid = true;
   return true;
 }
 
+// One stage stays on until the bake-start band is reached. If it switched off
+// earlier, PREHEAT could stop short of the setpoint and never start the bake.
 uint8_t stagedHeat(float errorC) {
-  if (errorC >= 25.0) return 3;
-  if (errorC >= 15.0) return 2;
-  if (errorC >= 5.0) return 1;
+  if (errorC >= HEAT_3_C) return 3;
+  if (errorC >= HEAT_2_C) return 2;
+  if (errorC > BAKE_START_BAND_C) return 1;
   return 0;
+}
+
+// Shows a short message without delay(), so the oven stays under control.
+void showMessage(const char* message) {
+  lcd.clear(); lcd.print(message);
+  messageOnLcd = true;
+  messageStartedMs = millis();
 }
 
 void startCycle() {
   long sp = atol(setpointText), mins = atol(durationText);
-  if (sp < MIN_SETPOINT_C || sp > MAX_SETPOINT_C || mins < 1 || mins > 240) {
-    lcd.clear(); lcd.print("Invalid settings"); delay(1000); return;
+  if (sp < MIN_SETPOINT_C || sp > MAX_SETPOINT_C || mins < 1 || mins > MAX_MINUTES) {
+    showMessage("Invalid settings"); return;
   }
-  if (!doorClosed) { lcd.clear(); lcd.print("Close oven door"); delay(1000); return; }
-  if (!sensorsValid) { lcd.clear(); lcd.print("Sensor not ready"); delay(1000); return; }
+  if (!doorClosed) { showMessage("Close oven door"); return; }
+  if (!sensorsValid) { showMessage("Sensor not ready"); return; }
   setpointC = (uint16_t)sp;
   durationMin = (uint16_t)mins;
   bakeRemainingMs = (uint32_t)durationMin * 60000UL;
   alarmEnabled = false;
+  justVented = false;
   lockDoor(true);
-  setState(PREHEAT);
+  setState(State::PREHEAT);
+}
+
+// Operator stop: heaters off now, then the normal ventilation. The door stays
+// locked until the oven is cool, exactly as after a finished bake.
+void stopCycle() {
+  allHeatersOff();
+  setFan(false, true);
+  bakeRemainingMs = 0;
+  setState(State::VENT);
 }
 
 void handleKeypad() {
   char key = keypad.getKey();
   if (!key) return;
-  if (state == COMPLETE && key == '#') { alarmEnabled = false; setState(IDLE); return; }
-  if (state == FAULT) {
+  if (key == 'D' && (state == State::PREHEAT || state == State::BAKE || state == State::RECOVERY)) { stopCycle(); return; }
+  if (state == State::COMPLETE && key == '#') { alarmEnabled = false; setState(State::IDLE); return; }
+  if (state == State::FAULT) {
     if (key == '#' && doorClosed && sensorsValid && hottestC < DOOR_SAFE_C) {
-      alarmEnabled = false; lockDoor(false); setState(IDLE);
+      alarmEnabled = false; lockDoor(false); setState(State::IDLE);
     }
     return;
   }
-  if (state != IDLE) return;
+  if (state != State::IDLE) return;
+  lastKeyMs = millis();
   char* active = editField == 0 ? setpointText : durationText;
   if (key >= '0' && key <= '9') {
     size_t n = strlen(active);
@@ -233,44 +312,50 @@ void handleKeypad() {
 
 void controlCycle() {
   doorClosed = (digitalRead(DOOR_REED_PIN) == LOW);
-  if (state == FAULT) {
+  if (state == State::FAULT) {
     readTemperatures();
     allHeatersOff(); setFan(false, false);
     // Unknown sensor reading is unsafe; hold a closed door locked.
     lockDoor(doorClosed && (!sensorsValid || hottestC >= DOOR_SAFE_C));
     return;
   }
-  if (!readTemperatures()) { enterFault("DS18B20 error"); return; }
+  if (!readTemperatures()) {
+    // Just after start-up there may be no reading yet: wait, door still locked.
+    if (probeFailed) enterFault("DS18B20 error");
+    return;
+  }
   if (hottestC >= ABSOLUTE_LIMIT_C) { enterFault("Over temperature"); return; }
   // After reset/power loss, do not return a hot closed oven straight to READY.
-  if (state == IDLE && doorClosed && hottestC > DOOR_SAFE_C) {
-    allHeatersOff(); lockDoor(true); setFan(false, true); setState(VENT); return;
+  // After a finished ventilation, stored heat may lift it slightly: allow that.
+  if (state == State::IDLE && doorClosed && hottestC > (justVented ? REVENT_C : DOOR_SAFE_C)) {
+    allHeatersOff(); lockDoor(true); setFan(false, true); setState(State::VENT); return;
   }
-  if ((state == PREHEAT || state == BAKE || state == RECOVERY || state == VENT) && !doorClosed) {
+  if ((state == State::PREHEAT || state == State::BAKE || state == State::RECOVERY || state == State::VENT) && !doorClosed) {
     allHeatersOff(); enterFault("Door interlock!"); return;
   }
-  if (state == IDLE || state == COMPLETE) {
+  if (state == State::IDLE || state == State::COMPLETE) {
     allHeatersOff(); setFan(false, false); lockDoor(false); return;
   }
 
-  if (state == PREHEAT || state == BAKE) {
-    if (hottestC >= (float)setpointC + 8.0 || averageC >= (float)setpointC + 5.0) {
+  if (state == State::PREHEAT || state == State::BAKE) {
+    if (hottestC >= (float)setpointC + COOL_PROBE_C || averageC >= (float)setpointC + COOL_AVERAGE_C) {
       resumeAfterRecovery = state;
-      allHeatersOff(); setFan(false, true); setState(RECOVERY); return;
+      allHeatersOff(); setFan(false, true); setState(State::RECOVERY); return;
     }
   }
-  if (state == RECOVERY) {
+  if (state == State::RECOVERY) {
     allHeatersOff(); setFan(false, true);
-    if (averageC <= (float)setpointC + 2.0 && hottestC <= (float)setpointC + 5.0) {
+    if (averageC <= (float)setpointC + RESUME_AVERAGE_C && hottestC <= (float)setpointC + RESUME_PROBE_C) {
       setFan(true, false); setState(resumeAfterRecovery);
     }
     return;
   }
-  if (state == PREHEAT) {
+  if (state == State::PREHEAT) {
     setFan(true, false);
     setHeaterLevel(stagedHeat((float)setpointC - averageC));
-    if (averageC >= (float)setpointC - 2.0) { setHeaterLevel(0); setState(BAKE); }
-  } else if (state == BAKE) {
+    if (averageC >= (float)setpointC - BAKE_START_BAND_C) { setHeaterLevel(0); setState(State::BAKE); }
+    else if (millis() - stateStartedMs >= PREHEAT_MAX_MS) enterFault("Preheat too slow");
+  } else if (state == State::BAKE) {
     setFan(true, false);
     setHeaterLevel(stagedHeat((float)setpointC - averageC));
     uint32_t now = millis();
@@ -278,38 +363,44 @@ void controlCycle() {
     lastBakeTickMs = now;
     bakeRemainingMs = elapsed >= bakeRemainingMs ? 0 : bakeRemainingMs - elapsed;
     if (bakeRemainingMs == 0) {
-      allHeatersOff(); setFan(false, true); setState(VENT);
+      allHeatersOff(); setFan(false, true); setState(State::VENT);
     }
-  } else if (state == VENT) {
+  } else if (state == State::VENT) {
     allHeatersOff(); setFan(false, true);
     if (millis() - stateStartedMs >= VENT_MIN_MS && hottestC <= DOOR_SAFE_C) {
-      setFan(false, false); lockDoor(false); alarmEnabled = true; setState(COMPLETE);
+      setFan(false, false); lockDoor(false); alarmEnabled = true; justVented = true; setState(State::COMPLETE);
     }
   }
 }
 
 void updateDisplay() {
   if (millis() - lastDisplayMs < DISPLAY_MS) return;
+  if (messageOnLcd && state == State::IDLE && millis() - messageStartedMs < MESSAGE_MS) return;
+  messageOnLcd = false;
+  if (state == State::IDLE && !sensorsValid) return; // keep the start-up text until the first reading
   lastDisplayMs = millis();
   displayPage = (millis() / 2500UL) % 5;
+  if (state == State::IDLE && millis() - lastKeyMs < EDIT_HOLD_MS) displayPage = 0; // do not hide typing
   lcd.setCursor(0,0);
-  if (state == IDLE) {
+  if (state == State::IDLE) {
     lcd.print(doorClosed ? "READY D:CLOSED  " : "READY D:OPEN    ");
     lcd.setCursor(0,1);
     if (displayPage == 0) { lcd.print("SP:"); lcd.print(setpointText); lcd.print("C T:"); lcd.print(durationText); lcd.print("m     "); }
-    else if (!sensorsValid) lcd.print("Waiting sensors ");
     else if (displayPage == 1) { lcd.print("AVG:"); lcd.print(averageC,1); lcd.print(" C        "); }
     else { uint8_t ix = displayPage - 2; lcd.print("Probe "); lcd.print(ix+1); lcd.print(": "); lcd.print(tempC[ix],1); lcd.print(" C      "); }
   } else {
-    lcd.print("M:"); lcd.print(stateName(state)); lcd.print(" H:"); lcd.print(activeHeaters); lcd.print("   ");
+    if (state == State::FAULT) { lcd.print(faultMessage); lcd.print("     "); }
+    else { lcd.print("M:"); lcd.print(stateName(state)); lcd.print(" H:"); lcd.print(activeHeaters); lcd.print("      "); }
     lcd.setCursor(0,1);
-    if (displayPage == 0) {
+    if (displayPage == 0 && state == State::FAULT) {
+      lcd.print("SAFETY FAULT    ");
+    } else if (displayPage == 0) {
       lcd.print("AVG:"); if (sensorsValid) lcd.print(averageC,1); else lcd.print("--.-");
       lcd.print(" SP:"); lcd.print(setpointC); lcd.print("C ");
     } else if (displayPage <= 3) {
       uint8_t ix = displayPage - 1; lcd.print("Probe "); lcd.print(ix+1); lcd.print(": ");
       if (sensorsValid) lcd.print(tempC[ix],1); else lcd.print("--.-"); lcd.print(" C       ");
-    } else if (state == BAKE) {
+    } else if (state == State::BAKE) {
       lcd.print("Bake left:"); lcd.print(bakeRemainingMs/60000UL); lcd.print(" min ");
     } else {
       lcd.print("Door:"); lcd.print(doorClosed ? "CLOSED" : "OPEN"); lcd.print("        ");
@@ -317,30 +408,38 @@ void updateDisplay() {
   }
 }
 
+// One JSON message for the dashboard. In IDLE it carries the settings being
+// typed; during a cycle, the settings in use. lcd1 and lcd2 are the LCD lines.
 void sendTelemetry() {
   if (WiFi.status() != WL_CONNECTED || millis() - lastTelemetryMs < TELEMETRY_MS) return;
   lastTelemetryMs = millis();
-  char payload[240];
+  if (!udpStarted) udpStarted = udp.begin(localUdpPort);
+  char payload[440];
   char t1[12], t2[12], t3[12], avg[12];
   dtostrf(sensorsValid ? tempC[0] : 0.0, 0, 1, t1);
   dtostrf(sensorsValid ? tempC[1] : 0.0, 0, 1, t2);
   dtostrf(sensorsValid ? tempC[2] : 0.0, 0, 1, t3);
   dtostrf(sensorsValid ? averageC : 0.0, 0, 1, avg);
+  unsigned setTemp = state == State::IDLE ? (unsigned)atol(setpointText) : setpointC;
+  unsigned setMinutes = state == State::IDLE ? (unsigned)atol(durationText) : durationMin;
   snprintf(payload, sizeof(payload),
-    "{\"state\":\"%s\",\"sensors_valid\":%s,\"t1_c\":%s,\"t2_c\":%s,\"t3_c\":%s,\"avg_c\":%s,\"setpoint_c\":%u,\"remaining_s\":%lu,\"heaters_on\":%u,\"fan\":\"%s\",\"door_closed\":%s}",
+    "{\"state\":\"%s\",\"sensors_valid\":%s,\"t1_c\":%s,\"t2_c\":%s,\"t3_c\":%s,\"avg_c\":%s,"
+    "\"setpoint_c\":%u,\"minutes\":%u,\"remaining_s\":%lu,\"heaters_on\":%u,\"fan\":\"%s\","
+    "\"door_closed\":%s,\"locked\":%s,\"buzzer\":%s,\"fault\":\"%s\",\"lcd1\":\"%s\",\"lcd2\":\"%s\"}",
     stateName(state), sensorsValid ? "true" : "false", t1, t2, t3, avg,
-    setpointC, bakeRemainingMs/1000UL, activeHeaters,
-    fanReverse ? "reverse" : (fanForward ? "forward" : "off"), doorClosed ? "true" : "false");
+    setTemp, setMinutes, (unsigned long)(bakeRemainingMs/1000UL), activeHeaters,
+    fanReverse ? "reverse" : (fanForward ? "forward" : "off"),
+    doorClosed ? "true" : "false", doorLocked ? "true" : "false", alarmEnabled ? "true" : "false",
+    state == State::FAULT ? faultMessage : "", lcd.text[0], lcd.text[1]);
   udp.beginPacket(supervisorIp, supervisorPort);
   udp.write((const uint8_t*)payload, strlen(payload));
   udp.endPacket();
 }
 
+// An active buzzer makes its own tone: it only needs on and off.
 void updateBuzzer() {
-  if (!alarmEnabled) { noTone(BUZZER_PIN); return; }
-  if (millis() - lastAlarmMs >= 1000) {
-    lastAlarmMs = millis(); tone(BUZZER_PIN, 2200, 180);
-  }
+  bool on = alarmEnabled && millis() % 1000 < 200; // one short beep per second
+  digitalWrite(BUZZER_PIN, on ? HIGH : LOW);
 }
 
 void setup() {
@@ -350,20 +449,20 @@ void setup() {
   pinMode(DOOR_REED_PIN, INPUT_PULLUP);
   pinMode(BUZZER_PIN, OUTPUT); digitalWrite(BUZZER_PIN, LOW);
   Wire.begin(LCD_SDA_PIN, LCD_SCL_PIN);
-  lcd.init(); lcd.backlight(); lcd.clear(); lcd.print("Bakery Oven ESP32");
-  doorServo.setPeriodHertz(50); doorServo.attach(SERVO_PIN, 500, 2400); lockDoor(false);
+  lcd.init(); lcd.backlight(); lcd.clear(); lcd.print("Oven starting...");
+  doorServo.setPeriodHertz(50); doorServo.attach(SERVO_PIN, 500, 2400);
+  // The oven may still be hot after a power cut. Hold a closed door locked until
+  // the first temperature reading; controlCycle() then unlocks it or ventilates.
+  doorClosed = (digitalRead(DOOR_REED_PIN) == LOW);
+  lockDoor(doorClosed);
   sensors.begin();
   sensors.setResolution(11);             // faster conversion; 0.125 C nominal resolution
   sensors.setWaitForConversion(false);
-  sensors.requestTemperatures();         // asynchronous first conversion
-  doorClosed = (digitalRead(DOOR_REED_PIN) == LOW);
   lastFanChangeMs = millis();
   WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  uint32_t wifiStart = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - wifiStart < 10000) delay(250);
-  if (WiFi.status() == WL_CONNECTED) udp.begin(localUdpPort);
-  lcd.clear();
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);  // connects in the background; control does not wait
+  sensors.requestTemperatures();         // asynchronous first conversion
+  lastSampleMs = millis();               // read it one full sample period from now
 }
 
 void loop() {
